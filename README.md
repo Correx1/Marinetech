@@ -1,36 +1,118 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# MV MARINETECH - Marine Engine Room Simulator
 
-## Getting Started
+A comprehensive CORR-style marine engine room simulator and training platform built with Next.js 14, TypeScript, and Tailwind CSS.
 
-First, run the development server:
+## 🚢 Features
+
+- **Real-Time Monitoring Dashboard** - Live parameter tracking with color-coded alerts
+- **Engine Control System** - Interactive equipment controls with safety interlocks
+- **Comprehensive Manual** - Detailed operating procedures, troubleshooting, and marine terminology glossary
+- **3D Engine Diagram** - Visual reference of MAN B&W 6S50ME-C engine components
+- **Alarm Management** - Critical, warning, and caution alarm system
+- **Split View Mode** - Multi-panel monitoring for comprehensive oversight
+- **Fully Responsive** - Works on mobile, tablet, and desktop devices
+
+## 🎯 Educational Focus
+
+This simulator is designed for marine engineering students and professionals to:
+- Learn engine room operations in a safe environment
+- Practice startup/shutdown procedures
+- Understand safety interlocks and their importance
+- Study realistic parameter timing (30s lube oil pressure, 2min engine startup)
+- Master emergency procedures
+
+## 🛠️ Tech Stack
+
+- **Framework:** Next.js 16.0.10 (App Router)
+- **Language:** TypeScript 5
+- **Styling:** Tailwind CSS 4
+- **UI Components:** Lucide React icons
+- **State Management:** React Context API
+- **Real-Time Data:** Server-Sent Events (SSE)
+- **Charts:** Recharts
+- **Notifications:** React Hot Toast
+- **Date Handling:** date-fns
+
+## 📦 Installation
 
 ```bash
+# Clone the repository
+git clone <your-repo-url>
+cd marinetech
+
+# Install dependencies
+npm install
+
+# Run development server
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+
+# Build for production
+npm run build
+
+# Start production server
+npm start
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## 🌐 Deployment
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### Vercel (Recommended)
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+1. Push your code to GitHub
+2. Import project in Vercel
+3. Deploy automatically
 
-## Learn More
+### Manual Deployment
 
-To learn more about Next.js, take a look at the following resources:
+```bash
+npm run build
+npm start
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## 📱 Responsive Design
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- **Mobile (< 768px):** Hamburger menu, stacked layouts, swipeable panels
+- **Tablet (768px - 1024px):** 2-column layouts, condensed navigation
+- **Desktop (> 1024px):** Full multi-column layouts, all controls visible
 
-## Deploy on Vercel
+## 🔧 Configuration
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+No environment variables required - the simulator runs entirely client-side with simulated data.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## 📖 Usage
+
+1. **Dashboard** - Monitor all vessel systems in real-time
+2. **Control Room** - Start/stop equipment, view training procedures
+3. **Manual** - Access comprehensive documentation and glossary
+4. **Alarms** - View and acknowledge system alarms
+5. **Split View** - Monitor multiple systems simultaneously
+
+## ⚠️ Safety Features
+
+- Generator power dependency for auxiliary systems
+- Realistic parameter timing
+- Safety interlocks for main engine startup
+- Prominent simulator limitations warnings
+- Educational disclaimers on all pages
+
+## 🎓 Key Learning Points
+
+- **Lube Oil Pressure:** 2.5-2.8 bar (normal range)
+- **Main Engine Startup:** ~2 minutes to reach operating RPM
+- **Power Dependencies:** Generators must run before auxiliary systems
+- **Cooling Water:** Maintains ambient temperature when shutdown (25-30°C)
+
+## 📝 License
+
+Private - Educational Use Only
+
+## 🤝 Contributing
+
+This is an educational project. For improvements or bug reports, please open an issue.
+
+## 📧 Support
+
+For questions or support, contact the development team.
+
+---
+
+**Built with ❤️ for marine engineering education**
