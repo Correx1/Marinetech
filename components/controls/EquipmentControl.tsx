@@ -128,7 +128,9 @@ export default function EquipmentControl({
                 : 'bg-emerald-600/90 hover:bg-emerald-600 text-white'
             }`}
           >
-            {equipment.status === 'starting' ? 'Starting...' : 'Start'}
+            {equipment.status === 'starting'
+              ? `Starting (${(equipment.transitionRemainingSec ?? 0).toFixed(1)}s)`
+              : 'Start'}
           </button>
           <button
             type="button"
@@ -140,7 +142,9 @@ export default function EquipmentControl({
                 : 'bg-rose-600/90 hover:bg-rose-600 text-white'
             }`}
           >
-            {equipment.status === 'stopping' ? 'Stopping...' : 'Stop'}
+            {equipment.status === 'stopping'
+              ? `Stopping (${(equipment.transitionRemainingSec ?? 0).toFixed(1)}s)`
+              : 'Stop'}
           </button>
           {isFaulted && onResetFault && (
             <button

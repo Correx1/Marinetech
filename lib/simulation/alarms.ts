@@ -1,5 +1,5 @@
 import { SystemState } from '@/types/equipment';
-import { ProtectionStatus } from '@/types/simulation';
+import { ActiveFaults, FuelSystemState, ProtectionStatus } from '@/types/simulation';
 import { AlarmData, VesselData } from '@/types/vessel';
 import { getSeverityLevel, SAFETY_THRESHOLDS } from '@/lib/thresholds';
 
@@ -17,7 +17,9 @@ export function evaluateAlarms(
   prevData: VesselData | null,
   blackoutActive: boolean,
   protectionStatus: ProtectionStatus = 'normal',
-  protectionReason: string | null = null
+  protectionReason: string | null = null,
+  activeFaults?: ActiveFaults,
+  fuelSystem?: FuelSystemState
 ): AlarmEvaluationResult {
   const prevById = new Map<string, AlarmData>(prevAlarms.map(a => [a.id, a]));
   const activeById = new Map<string, AlarmData>();
@@ -150,6 +152,164 @@ export function evaluateAlarms(
       );
     }
   });
+
+  if (systemState.ltCoolingPump.status === 'fault') {
+    registerAlarm(
+      'equip-lt-cooling-fault',
+      'critical',
+      'CRITICAL: LT / Sea Water Cooling Pump FAULT / TRIPPED',
+      'Cooling System'
+    );
+  }
+
+  // Scavenge fire, turbocharger surge, and low starting air alarms
+  if (activeFaults?.['scavenge-air-fire'] || data.mainEngine.scavengeAirTemp > 90) {
+    registerAlarm(
+      'scavenge-air-fire',
+      'critical',
+      `CRITICAL: SCAVENGE AIR BOX FIRE (${data.mainEngine.scavengeAirTemp}°C) — Reduce ME < 45 RPM & discharge Scavenge CO₂!`,
+      'Main Engine',
+      data.mainEngine.scavengeAirTemp,
+      90
+    );
+  } else if (data.mainEngine.scavengeAirTemp > 62) {
+    registerAlarm(
+      'scavenge-air-temp-high',
+      'warning',
+      `WARNING: High scavenge air receiver temperature (${data.mainEngine.scavengeAirTemp}°C)`,
+      'Main Engine',
+      data.mainEngine.scavengeAirTemp,
+      62
+    );
+  }
+
+  if (activeFaults?.['turbocharger-surge'] && isEngineActive) {
+    registerAlarm(
+      'turbocharger-surge',
+      'warning',
+      'WARNING: Turbocharger surging — Reduce Main Engine load below 50%!',
+      'Main Engine'
+    );
+  }
+
+  const airPressure = systemState.startingAirCompressor.pressure || 0;
+  if (airPressure < 24) {
+    registerAlarm(
+      'starting-air-low',
+      'warning',
+      `WARNING: Low starting air receiver pressure (${airPressure.toFixed(1)} bar)`,
+      'Starting Air',
+      airPressure,
+      24
+    );
+  }
+
+  // Fuel starvation, cooling pump shutdown while running, and internal ME faults
+  const fuelPressure = systemState.fuelOilPump.pressure || 0;
+  if (isEngineActive && (systemState.fuelOilPump.status !== 'running' || fuelPressure < 4.0)) {
+    registerAlarm(
+      'fuel-oil-starvation',
+      'critical',
+      `CRITICAL: Fuel Oil Pressure Low (${fuelPressure.toFixed(1)} bar) — Main Engine Starving!`,
+      'Fuel System',
+      fuelPressure,
+      4.0
+    );
+  }
+
+  if (
+    isEngineActive &&
+    (systemState.htCoolingPump.status !== 'running' ||
+      systemState.ltCoolingPump.status !== 'running')
+  ) {
+    registerAlarm(
+      'cooling-loss-running',
+      'critical',
+      'CRITICAL: HT/LT Cooling Pump Stopped while Main Engine Running — Overheat Imminent!',
+      'Cooling System'
+    );
+  }
+
+  if (activeFaults?.['exhaust-valve-leak'] && isEngineActive) {
+    registerAlarm(
+      'me-exhaust-valve-leak',
+      'warning',
+      'WARNING: Cylinder #5 Exhaust Valve Blow-By — High Cyl #5 & Exhaust Temp',
+      'Main Engine'
+    );
+  }
+
+  if (activeFaults?.['main-bearing-overheat']) {
+    registerAlarm(
+      'me-omd-bearing-overheat',
+      'critical',
+      'CRITICAL: Crankcase Oil Mist High (OMD) — Main Bearing Overheat Detected!',
+      'Main Engine'
+    );
+  }
+
+  if (activeFaults?.['fuel-rack-sticking'] && isEngineActive) {
+    registerAlarm(
+      'me-fuel-rack-hunting',
+      'warning',
+      'WARNING: Main Engine Governor / Fuel Rack Hunting — Unstable RPM',
+      'Main Engine'
+    );
+  }
+
+  // HFO Purifier & Fuel Oil Transfer Tank alarms
+  if (systemState.hfoPurifier?.status === 'fault') {
+    registerAlarm(
+      'equip-hfo-purifier-fault',
+      'critical',
+      'CRITICAL: HFO Purifier Bowl Vibration / Sludge Choke Trip!',
+      'Fuel System'
+    );
+  }
+
+  if (fuelSystem) {
+    if (fuelSystem.serviceTankPct < 8) {
+      registerAlarm(
+        'fuel-service-tank-critical',
+        'critical',
+        `CRITICAL: HFO Service Tank Low (${fuelSystem.serviceTankPct.toFixed(1)}%) — Start HFO Purifier!`,
+        'Fuel System',
+        fuelSystem.serviceTankPct,
+        8
+      );
+    } else if (fuelSystem.serviceTankPct < 20) {
+      registerAlarm(
+        'fuel-service-tank-low',
+        'warning',
+        `WARNING: HFO Service Tank Low (${fuelSystem.serviceTankPct.toFixed(1)}%) — Start HFO Purifier`,
+        'Fuel System',
+        fuelSystem.serviceTankPct,
+        20
+      );
+    }
+
+    if (fuelSystem.settlingTankPct < 15) {
+      registerAlarm(
+        'fuel-settling-tank-low',
+        'warning',
+        `WARNING: HFO Settling Tank Low (${fuelSystem.settlingTankPct.toFixed(1)}%) — Start Fuel Transfer Pump`,
+        'Fuel System',
+        fuelSystem.settlingTankPct,
+        15
+      );
+    }
+
+    if (fuelSystem.sludgeTankPct > 85) {
+      registerAlarm(
+        'fuel-sludge-tank-high',
+        'warning',
+        `WARNING: HFO Sludge Tank High (${fuelSystem.sludgeTankPct.toFixed(0)}%) — Drain Sludge Tank!`,
+        'Fuel System',
+        fuelSystem.sludgeTankPct,
+        85
+      );
+    }
+  }
 
   // Engine protection alarms
   if (protectionStatus === 'slowdown') {

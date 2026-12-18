@@ -4,7 +4,7 @@ import "./globals.css";
 import { GlobalSystemProvider } from "@/context/GlobalSystemContext";
 import { Toaster } from "react-hot-toast";
 import TopNavigation from "@/components/layout/TopNavigation";
-import ScenarioQuickGuide from "@/components/training/ScenarioQuickGuide";
+import EducationDebriefCard from "@/components/training/EducationDebriefCard";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -33,16 +33,17 @@ export default function RootLayout({
       >
         <GlobalSystemProvider>
           <TopNavigation />
-          <ScenarioQuickGuide />
           {children}
+          <EducationDebriefCard />
           <Toaster
-            position="top-right"
+            position="bottom-left"
             toastOptions={{
-              duration: 4000,
+              duration: 3500,
               style: {
-                background: '#0f1f3a',
-                color: '#fff',
-                border: '1px solid #1e3a5f',
+                background: '#0d1729',
+                color: '#f1f5f9',
+                border: '1px solid #334155',
+                fontSize: '12px',
               },
               success: {
                 iconTheme: {

@@ -13,9 +13,65 @@ export type FaultId =
   | 'lube-oil-pump-trip'
   | 'cyl-3-injector-fault'
   | 'ht-cooler-fouling'
-  | 'generator-blackout';
+  | 'generator-blackout'
+  | 'scavenge-air-fire'
+  | 'turbocharger-surge'
+  | 'starting-air-leak'
+  | 'lt-cooling-trip'
+  | 'exhaust-valve-leak'
+  | 'main-bearing-overheat'
+  | 'fuel-rack-sticking'
+  | 'purifier-bowl-trip';
 
 export type ActiveFaults = Record<FaultId, boolean>;
+
+export type SeaState = 'calm' | 'moderate' | 'heavy';
+
+export type FuelGrade = 'MGO' | 'VLSFO' | 'HFO';
+
+export interface EnvironmentalConditions {
+  seaWaterTemp: number;
+  seaState: SeaState;
+  fuelGrade: FuelGrade;
+}
+
+export interface TimedOperationsState {
+  blowThroughRemainingSec: number;
+  blowThroughCompleted: boolean;
+  jacketPreheatActive: boolean;
+  scavengeCo2RemainingSec: number;
+}
+
+export type DrillId =
+  | 'blackout-recovery'
+  | 'scavenge-fire-drill'
+  | 'cold-start-challenge'
+  | 'lo-crisis-drill';
+
+export interface ActiveDrillState {
+  id: DrillId;
+  title: string;
+  totalSeconds: number;
+  remainingSeconds: number;
+  status: 'active' | 'passed' | 'failed';
+  hadAutoShutdown: boolean;
+  score: number | null;
+  summary: string | null;
+}
+
+export interface FuelSystemState {
+  bunkerTankPct: number;
+  settlingTankPct: number;
+  serviceTankPct: number;
+  sludgeTankPct: number;
+  settlingTempC: number;
+  purifierHeaterTempC: number;
+  serviceTempC: number;
+  viscometerCst: number;
+  purifierHeaterActive: boolean;
+  desludgeRemainingSec: number;
+  desludgeCooldownSec: number;
+}
 
 export interface EventLogEntry {
   id: string;
@@ -80,6 +136,10 @@ export interface SimulationState {
   operatingMode: OperatingMode;
   overrides: ParameterOverride;
   activeFaults: ActiveFaults;
+  conditions: EnvironmentalConditions;
+  operations: TimedOperationsState;
+  fuelSystem: FuelSystemState;
+  activeDrill: ActiveDrillState | null;
   telegraphOrder: TelegraphOrder;
   targetRpm: number;
   simSpeed: SimSpeed;

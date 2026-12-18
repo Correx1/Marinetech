@@ -1,5 +1,8 @@
 import { EquipmentState, SystemState } from '@/types/equipment';
 import {
+  ActiveDrillState,
+  DrillId,
+  EnvironmentalConditions,
   EventLogEntry,
   FaultId,
   ProtectionStatus,
@@ -10,12 +13,18 @@ import {
 } from '@/types/simulation';
 import { AlarmData, OperatingMode, ParameterOverride, VesselData } from '@/types/vessel';
 import { evaluateAlarms } from '@/lib/simulation/alarms';
+import { DRILL_CATALOG, evaluateDrillObjectives } from '@/lib/simulation/drills';
 import {
   checkCanStartEquipment,
   findEquipmentInState,
   getEffectiveLubeOilPressure,
 } from '@/lib/simulation/interlocks';
-import { AUXILIARY_EQUIPMENT_IDS, TELEGRAPH_RPM_MAP } from '@/lib/simulation/scenarios';
+import {
+  AUXILIARY_EQUIPMENT_IDS,
+  createDefaultFaults,
+  createInitialSimulationState,
+  TELEGRAPH_RPM_MAP,
+} from '@/lib/simulation/scenarios';
 
 export { findEquipmentInState };
 
@@ -29,7 +38,6 @@ const BASE_SHIP_LOAD_KW = 450;
 const GENERATOR_RATED_KW = 750;
 const AMBIENT_TEMP_C = 28;
 const AMBIENT_LT_TEMP_C = 26;
-const SEA_WATER_TEMP_C = 24;
 
 function getAllEquipmentList(systemState: SystemState): EquipmentState[] {
   return [
@@ -42,6 +50,7 @@ function getAllEquipmentList(systemState: SystemState): EquipmentState[] {
     systemState.startingAirCompressor,
     systemState.turningGear,
     systemState.fuelTransferPump,
+    systemState.hfoPurifier,
     systemState.ballastPump,
     systemState.firePump,
     ...systemState.generators,
@@ -91,7 +100,11 @@ export function stepSimulation(
   const now = Date.now();
 
   const systemState: SystemState = JSON.parse(JSON.stringify(prev.systemState));
-  const activeFaults = prev.activeFaults;
+  const activeFaults = { ...prev.activeFaults };
+  const conditions = prev.conditions;
+  const operations = { ...prev.operations };
+  const fuelSystem = { ...prev.fuelSystem };
+  const activeDrill = prev.activeDrill ? { ...prev.activeDrill } : null;
   let eventLog = prev.eventLog;
   let blackoutActive = prev.blackoutActive;
   let protectionStatus: ProtectionStatus = prev.protectionStatus;
@@ -157,7 +170,11 @@ export function stepSimulation(
         auxDemandKW += aux.powerDrawKW ?? 30;
       }
     }
-    totalBusKW = BASE_SHIP_LOAD_KW + auxDemandKW;
+    totalBusKW =
+      BASE_SHIP_LOAD_KW +
+      auxDemandKW +
+      (operations.jacketPreheatActive ? 18 : 0) +
+      (fuelSystem.purifierHeaterActive ? 15 : 0);
     const kwPerGen = totalBusKW / runningGens.length;
     const targetGenLoad = Math.min(100, (kwPerGen / GENERATOR_RATED_KW) * 100);
 
@@ -242,9 +259,134 @@ export function stepSimulation(
     systemState.firePump.pressure = approach(systemState.firePump.pressure || 0, 0, 2.0, dt);
   }
 
-  // Starting Air Compressor auto-recharge when autoMode & electrical power available
+  if (fuelSystem.serviceTankPct <= 0.5) {
+    systemState.fuelOilPump.pressure = approach(systemState.fuelOilPump.pressure || 0, 0, 2.0, dt);
+    systemState.fuelOilPump.flow = approach(systemState.fuelOilPump.flow || 0, 0, 40, dt);
+  }
+
+  // Fuel Oil Transfer Pump (Bunker 400m³ -> Settling 40m³)
+  if (
+    systemState.fuelTransferPump.status === 'running' &&
+    fuelSystem.bunkerTankPct > 1 &&
+    fuelSystem.settlingTankPct < 96
+  ) {
+    fuelSystem.settlingTankPct = Math.min(96, fuelSystem.settlingTankPct + 0.9 * dt);
+    fuelSystem.bunkerTankPct = Math.max(0, fuelSystem.bunkerTankPct - 0.09 * dt);
+    if (systemState.fuelTransferPump.autoMode && fuelSystem.settlingTankPct >= 95) {
+      systemState.fuelTransferPump.status = 'stopped';
+      eventLog = appendLog(
+        eventLog,
+        'info',
+        'Fuel Transfer Pump',
+        'HFO Settling Tank reached 95% — transfer pump auto-stopped.',
+        now
+      );
+    }
+  }
+
+  // HFO Purifier (Separator bowl RPM, heater, desludge, Settling -> Service 30m³)
+  const purifierRunning = systemState.hfoPurifier.status === 'running';
+  const targetBowlRpm = purifierRunning ? 7200 : 0;
+  systemState.hfoPurifier.speed = Math.round(
+    approach(systemState.hfoPurifier.speed || 0, targetBowlRpm, purifierRunning ? 900 : 650, dt)
+  );
+
+  const heaterOn = runningGens.length > 0 && fuelSystem.purifierHeaterActive;
+  fuelSystem.purifierHeaterTempC =
+    Math.round(
+      smoothBlend(fuelSystem.purifierHeaterTempC, heaterOn ? 98 : 32, heaterOn ? 0.2 : 0.08, dt) * 10
+    ) / 10;
+  fuelSystem.settlingTempC =
+    Math.round(
+      smoothBlend(fuelSystem.settlingTempC, heaterOn ? 65 : 28, 0.12, dt) * 10
+    ) / 10;
+  fuelSystem.serviceTempC =
+    Math.round(
+      smoothBlend(fuelSystem.serviceTempC, heaterOn ? 85 : 28, 0.14, dt) * 10
+    ) / 10;
+  systemState.hfoPurifier.temperature = fuelSystem.purifierHeaterTempC;
+
+  if (fuelSystem.desludgeRemainingSec > 0) {
+    const nextShoot = fuelSystem.desludgeRemainingSec - dt;
+    if (nextShoot <= 0) {
+      fuelSystem.desludgeRemainingSec = 0;
+      fuelSystem.desludgeCooldownSec = 45;
+    } else {
+      fuelSystem.desludgeRemainingSec = nextShoot;
+    }
+  }
+
+  const bowlReady = purifierRunning && (systemState.hfoPurifier.speed || 0) >= 6500;
+  if (bowlReady && fuelSystem.settlingTankPct > 3 && fuelSystem.serviceTankPct < 96) {
+    if (fuelSystem.desludgeRemainingSec <= 0) {
+      fuelSystem.serviceTankPct = Math.min(96, fuelSystem.serviceTankPct + 0.65 * dt);
+      fuelSystem.settlingTankPct = Math.max(0, fuelSystem.settlingTankPct - 0.5 * dt);
+      fuelSystem.sludgeTankPct = Math.min(100, fuelSystem.sludgeTankPct + 0.03 * dt);
+      systemState.hfoPurifier.flow = approach(systemState.hfoPurifier.flow || 0, 4.2, 1.5, dt);
+
+      fuelSystem.desludgeCooldownSec -= dt;
+      if (fuelSystem.desludgeCooldownSec <= 0) {
+        fuelSystem.desludgeRemainingSec = 3.5;
+        fuelSystem.desludgeCooldownSec = 45;
+        fuelSystem.sludgeTankPct = Math.min(100, fuelSystem.sludgeTankPct + 2.2);
+        eventLog = appendLog(
+          eventLog,
+          'info',
+          'HFO Purifier',
+          'HFO Purifier automatic desludge shoot completed -> Sludge Tank.',
+          now
+        );
+      }
+    } else {
+      systemState.hfoPurifier.flow = 0;
+    }
+
+    if (systemState.hfoPurifier.autoMode && fuelSystem.serviceTankPct >= 95.8) {
+      systemState.hfoPurifier.status = 'standby';
+      eventLog = appendLog(
+        eventLog,
+        'info',
+        'HFO Purifier',
+        'HFO Service Tank reached 96% — HFO Purifier switched to STANDBY.',
+        now
+      );
+    }
+  } else {
+    systemState.hfoPurifier.flow = approach(systemState.hfoPurifier.flow || 0, 0, 2.0, dt);
+    if (
+      purifierRunning &&
+      systemState.hfoPurifier.autoMode &&
+      fuelSystem.settlingTankPct <= 3
+    ) {
+      systemState.hfoPurifier.status = 'standby';
+      eventLog = appendLog(
+        eventLog,
+        'warning',
+        'HFO Purifier',
+        'HFO Settling Tank low (<= 3%) — HFO Purifier paused in STANDBY.',
+        now
+      );
+    }
+  }
+
+  fuelSystem.viscometerCst =
+    conditions.fuelGrade === 'MGO'
+      ? 4.2
+      : Math.round(
+          Math.max(
+            11.5,
+            Math.min(38, 12.6 + Math.max(0, 82 - fuelSystem.serviceTempC) * 0.42)
+          ) * 10
+        ) / 10;
+
+  // Starting Air leak & Compressor auto-recharge when autoMode & electrical power available
   const hasPower = runningGens.length > 0;
-  const airPressure = systemState.startingAirCompressor.pressure || 0;
+  let airPressure = systemState.startingAirCompressor.pressure || 0;
+  if (activeFaults['starting-air-leak']) {
+    airPressure = Math.max(0, airPressure - 0.7 * dt);
+    systemState.startingAirCompressor.pressure = Math.round(airPressure * 10) / 10;
+  }
+
   if (
     hasPower &&
     systemState.startingAirCompressor.autoMode &&
@@ -262,16 +404,57 @@ export function stepSimulation(
   }
 
   if (systemState.startingAirCompressor.status === 'running') {
-    const nextAir = approach(airPressure, 30, 0.4, dt);
+    // Realistic charging rate: 0.08 bar/s (~12.5s per bar at 1x speed; use 5x/10x to fast-forward)
+    const nextAir = approach(airPressure, 30, 0.08, dt);
     systemState.startingAirCompressor.pressure = nextAir;
     if (systemState.startingAirCompressor.autoMode && nextAir >= 29.95) {
       systemState.startingAirCompressor.pressure = 30;
       systemState.startingAirCompressor.status = 'standby';
+      eventLog = appendLog(
+        eventLog,
+        'success',
+        'Starting Air Compressor',
+        'Air receiver charged to 30.0 bar — auto cut-out to STANDBY.',
+        now
+      );
     }
   }
 
-  // 4. Main Engine speed & load dynamics
+  // Timed Operations: Blow-Through, Jacket Pre-Heat & Scavenge CO2
+  if (operations.blowThroughRemainingSec > 0) {
+    const nextBlow = operations.blowThroughRemainingSec - dt;
+    if (nextBlow <= 0) {
+      operations.blowThroughRemainingSec = 0;
+      operations.blowThroughCompleted = true;
+      eventLog = appendLog(
+        eventLog,
+        'success',
+        'Air Blow-Through',
+        'Air Blow-Through complete — cylinder combustion spaces clear of moisture.',
+        now
+      );
+    } else {
+      operations.blowThroughRemainingSec = nextBlow;
+    }
+  }
+
+  if (operations.jacketPreheatActive && (!hasPower || systemState.mainEngine.status === 'running')) {
+    operations.jacketPreheatActive = false;
+  }
+
+  // 4. Main Engine speed & load dynamics (including sea state & fuel grade physics)
   const nextElapsed = prev.simElapsedSeconds + dt;
+  const seaStateTorquePct =
+    conditions.seaState === 'heavy' ? 14 : conditions.seaState === 'moderate' ? 6 : 0;
+  const seaStateHeatC =
+    conditions.seaState === 'heavy' ? 22 : conditions.seaState === 'moderate' ? 8 : 0;
+  const seaStateSfocFactor =
+    conditions.seaState === 'heavy' ? 1.06 : conditions.seaState === 'moderate' ? 1.025 : 1.0;
+  const fuelSfocFactor =
+    conditions.fuelGrade === 'HFO' ? 1.05 : conditions.fuelGrade === 'VLSFO' ? 1.02 : 1.0;
+  const fuelSulfurDefault =
+    conditions.fuelGrade === 'HFO' ? 3.5 : conditions.fuelGrade === 'VLSFO' ? 0.5 : 0.1;
+
   let desiredRpm = 0;
 
   if (systemState.mainEngine.status === 'running') {
@@ -290,9 +473,24 @@ export function stepSimulation(
         desiredRpm = prev.targetRpm > 0 ? prev.targetRpm : 85;
         break;
     }
+    if (conditions.seaState === 'heavy') {
+      desiredRpm += Math.sin(nextElapsed * 0.85) * 3.5;
+    } else if (conditions.seaState === 'moderate') {
+      desiredRpm += Math.sin(nextElapsed * 0.7) * 1.6;
+    }
+    if (activeFaults['fuel-rack-sticking']) {
+      desiredRpm += Math.sin(nextElapsed * 2.6) * 11 + Math.sin(nextElapsed * 6.3) * 4;
+    }
     if (protectionStatus === 'slowdown') {
       desiredRpm = Math.min(desiredRpm, 45);
     }
+    // Coupled fuel starvation: engine stumbles & loses RPM before flameout trip
+    const curFuelP = systemState.fuelOilPump.pressure || 0;
+    if (curFuelP < 4.0) {
+      const ratio = Math.max(0.25, curFuelP / 4.0);
+      desiredRpm = Math.max(0, desiredRpm * ratio + Math.sin(nextElapsed * 14) * 5.5);
+    }
+    desiredRpm = Math.max(0, desiredRpm);
   }
 
   let rpm = systemState.mainEngine.speed || 0;
@@ -308,30 +506,76 @@ export function stepSimulation(
   }
 
   rpm = Math.max(0, Math.min(ENGINE_SPECS.maxRPM, rpm));
-  const load = (rpm / ENGINE_SPECS.maxRPM) * 100;
+
+  // Resolve Scavenge CO2 discharge countdown now that post-step rpm is known
+  if (operations.scavengeCo2RemainingSec > 0) {
+    const nextCo2 = operations.scavengeCo2RemainingSec - dt;
+    if (nextCo2 <= 0) {
+      operations.scavengeCo2RemainingSec = 0;
+      if (activeFaults['scavenge-air-fire']) {
+        if (rpm < 45 || systemState.mainEngine.status !== 'running') {
+          activeFaults['scavenge-air-fire'] = false;
+          eventLog = appendLog(
+            eventLog,
+            'success',
+            'CO₂ Fire Suppression',
+            'Scavenge Air Box Fire EXTINGUISHED via CO₂ discharge!',
+            now
+          );
+        } else {
+          eventLog = appendLog(
+            eventLog,
+            'warning',
+            'CO₂ Fire Suppression',
+            'CO₂ depleted — fire reignited because Main Engine stayed above 45 RPM! Slow ME before discharging.',
+            now
+          );
+        }
+      }
+    } else {
+      operations.scavengeCo2RemainingSec = nextCo2;
+    }
+  }
+
+  const baseLoad = (rpm / ENGINE_SPECS.maxRPM) * 100;
+  const load =
+    rpm > 0.5 ? Math.min(100, baseLoad + (seaStateTorquePct * rpm) / 85) : 0;
   systemState.mainEngine.speed = Math.round(rpm * 10) / 10;
   systemState.mainEngine.load = Math.round(load * 10) / 10;
 
-  const power = rpm > 0.5 ? ENGINE_SPECS.maxPower * Math.pow(rpm / ENGINE_SPECS.maxRPM, 3) : 0;
-  const sfoc = 170 + (load < 70 ? (70 - load) * 0.45 : 0);
+  const power =
+    rpm > 0.5
+      ? ENGINE_SPECS.maxPower *
+        Math.pow(rpm / ENGINE_SPECS.maxRPM, 3) *
+        (activeFaults['exhaust-valve-leak'] ? 0.92 : 1)
+      : 0;
+  const sfoc =
+    (170 + (load < 70 ? (70 - load) * 0.45 : 0)) * fuelSfocFactor * seaStateSfocFactor;
   const fuelConsumption = power > 1 ? (power * sfoc) / 1000 : 0;
 
   // 5. Smooth thermal & telemetry model
   const isEngineWarm = rpm > 1 || systemState.mainEngine.status === 'running';
   const htRunning = systemState.htCoolingPump.status === 'running';
   const ltRunning = systemState.ltCoolingPump.status === 'running';
+  const swDelta = conditions.seaWaterTemp - 22;
+  const surgeActive = isEngineWarm && activeFaults['turbocharger-surge'] && load > 48;
+  const scavengeFireActive = activeFaults['scavenge-air-fire'];
+  const co2Dumping = operations.scavengeCo2RemainingSec > 0;
 
   const targetCylinderTemps = prev.vesselData.mainEngine.cylinderTemps.map((cur, idx) => {
     if (prev.overrides.cylinderTemp !== undefined) {
       const jitter = Math.sin(nextElapsed * 1.7 + idx) * 2.5;
       return Math.round(prev.overrides.cylinderTemp + jitter);
     }
-    let target = AMBIENT_TEMP_C;
+    let target = operations.jacketPreheatActive ? 48 : AMBIENT_TEMP_C;
     if (isEngineWarm) {
-      const coolingPenalty = htRunning ? 0 : 65;
+      const coolingPenalty = (htRunning ? 0 : 65) + (ltRunning ? 0 : 30);
       const coolerFoulingPenalty = activeFaults['ht-cooler-fouling'] ? 20 : 0;
       const modeFaultPenalty = prev.operatingMode === 'fault' && idx === 2 ? 85 : 0;
       const injectorFaultPenalty = activeFaults['cyl-3-injector-fault'] && idx === 2 ? 108 : 0;
+      const exhaustValvePenalty = activeFaults['exhaust-valve-leak'] && idx === 4 ? 120 : 0;
+      const scavengeFirePenalty = scavengeFireActive && !co2Dumping ? 55 : 0;
+      const rackJitter = activeFaults['fuel-rack-sticking'] ? Math.sin(nextElapsed * 3.4) * 14 : 0;
       const jitter = Math.sin(nextElapsed * 0.9 + idx * 1.3) * 3.5;
       target =
         315 +
@@ -340,6 +584,10 @@ export function stepSimulation(
         coolerFoulingPenalty +
         modeFaultPenalty +
         injectorFaultPenalty +
+        exhaustValvePenalty +
+        scavengeFirePenalty +
+        seaStateHeatC +
+        rackJitter +
         jitter;
     }
     return Math.round(smoothBlend(cur, target, isEngineWarm ? 0.35 : 0.15, dt));
@@ -347,48 +595,80 @@ export function stepSimulation(
 
   const injectorExhaustPenalty =
     isEngineWarm && activeFaults['cyl-3-injector-fault'] ? 25 : 0;
+  const exhaustValveBlowByPenalty =
+    isEngineWarm && activeFaults['exhaust-valve-leak'] ? 55 : 0;
+  const surgeExhaustPenalty = surgeActive ? 38 : 0;
+  const fireExhaustPenalty = isEngineWarm && scavengeFireActive && !co2Dumping ? 45 : 0;
   const targetExhaustTemp = isEngineWarm
-    ? 240 + load * 1.6 + injectorExhaustPenalty + Math.sin(nextElapsed * 0.8) * 3
+    ? 240 +
+      load * 1.6 +
+      injectorExhaustPenalty +
+      exhaustValveBlowByPenalty +
+      surgeExhaustPenalty +
+      fireExhaustPenalty +
+      Math.sin(nextElapsed * 0.8) * 3
     : AMBIENT_TEMP_C;
   const exhaustTemp = Math.round(
     smoothBlend(prev.vesselData.mainEngine.exhaustTemp, targetExhaustTemp, isEngineWarm ? 0.35 : 0.15, dt)
   );
 
-  const targetTurboRPM = isEngineWarm ? 4500 + (rpm / ENGINE_SPECS.maxRPM) * 16500 : 0;
+  const surgeRpmWave = surgeActive ? Math.sin(nextElapsed * 7) * 2600 : 0;
+  const targetTurboRPM = isEngineWarm
+    ? Math.max(0, 4500 + (rpm / ENGINE_SPECS.maxRPM) * 16500 + surgeRpmWave)
+    : 0;
   const turboRPM = Math.round(
-    smoothBlend(prev.vesselData.mainEngine.turboRPM, targetTurboRPM, 0.45, dt)
+    smoothBlend(prev.vesselData.mainEngine.turboRPM, targetTurboRPM, surgeActive ? 3.5 : 0.45, dt)
   );
 
-  const targetTurboTemp = isEngineWarm ? 260 + load * 1.1 : AMBIENT_TEMP_C;
+  const targetTurboTemp = isEngineWarm ? 260 + load * 1.1 + surgeExhaustPenalty : AMBIENT_TEMP_C;
   const turboTemp = Math.round(
     smoothBlend(prev.vesselData.mainEngine.turboTemp, targetTurboTemp, 0.3, dt)
   );
 
-  const targetScavengePressure = isEngineWarm ? 1.8 + (load / 100) * 1.65 : 0;
+  const surgeBoostWave = surgeActive ? Math.sin(nextElapsed * 7) * 0.65 : 0;
+  const targetScavengePressure = isEngineWarm
+    ? Math.max(0.2, 1.8 + (load / 100) * 1.65 + surgeBoostWave)
+    : 0;
   const scavengeAirPressure = Number(
     smoothBlend(
       prev.vesselData.mainEngine.scavengeAirPressure,
       targetScavengePressure,
-      0.5,
+      surgeActive ? 3.5 : 0.5,
       dt
     ).toFixed(2)
   );
 
-  const targetScavengeTemp = isEngineWarm ? (ltRunning ? 34 + load * 0.15 : 58 + load * 0.25) : AMBIENT_LT_TEMP_C;
+  let targetScavengeTemp = isEngineWarm
+    ? (ltRunning ? 34 + load * 0.15 : 58 + load * 0.25) + swDelta * 0.6
+    : AMBIENT_LT_TEMP_C + Math.max(0, swDelta * 0.2);
+  if (co2Dumping) {
+    targetScavengeTemp = 38;
+  } else if (scavengeFireActive) {
+    targetScavengeTemp = 148;
+  }
   const scavengeAirTemp = Math.round(
-    smoothBlend(prev.vesselData.mainEngine.scavengeAirTemp, targetScavengeTemp, 0.3, dt)
+    smoothBlend(
+      prev.vesselData.mainEngine.scavengeAirTemp,
+      targetScavengeTemp,
+      co2Dumping || scavengeFireActive ? 0.55 : 0.3,
+      dt
+    )
   );
 
   // Cooling water temperatures
-  let targetHtOutlet = AMBIENT_TEMP_C;
-  let targetHtInlet = SEA_WATER_TEMP_C + 1;
+  let targetHtOutlet = operations.jacketPreheatActive ? 65 : AMBIENT_TEMP_C;
+  let targetHtInlet = Math.max(conditions.seaWaterTemp, targetHtOutlet - 8);
   if (prev.overrides.coolingWaterTemp !== undefined) {
     targetHtOutlet = prev.overrides.coolingWaterTemp;
     targetHtInlet = targetHtOutlet - 8;
   } else if (htRunning) {
     const faultHeat = prev.operatingMode === 'fault' ? 8 : 0;
     const foulingHeat = activeFaults['ht-cooler-fouling'] ? 15 : 0;
-    targetHtOutlet = isEngineWarm ? 74 + load * 0.12 + faultHeat + foulingHeat : 68;
+    const ltLossHeat = isEngineWarm && !ltRunning ? 19 : 0;
+    const swWarmup = Math.max(0, swDelta) * 0.35;
+    targetHtOutlet = isEngineWarm
+      ? 74 + load * 0.12 + faultHeat + foulingHeat + ltLossHeat + swWarmup
+      : 68;
     targetHtInlet = targetHtOutlet - 9;
   } else if (isEngineWarm) {
     // Running engine without HT pump -> rapid overheating
@@ -399,11 +679,20 @@ export function stepSimulation(
   const htOutletTemp =
     prev.overrides.coolingWaterTemp !== undefined
       ? Math.round(prev.overrides.coolingWaterTemp * 10) / 10
-      : Math.round(smoothBlend(prev.vesselData.cooling.htOutletTemp, targetHtOutlet, 0.25, dt) * 10) / 10;
+      : Math.round(
+          smoothBlend(
+            prev.vesselData.cooling.htOutletTemp,
+            targetHtOutlet,
+            operations.jacketPreheatActive ? 0.18 : 0.25,
+            dt
+          ) * 10
+        ) / 10;
   const htInletTemp =
     Math.round(smoothBlend(prev.vesselData.cooling.htInletTemp, targetHtInlet, 0.25, dt) * 10) / 10;
 
-  const targetLtOutlet = ltRunning ? (isEngineWarm ? 35 + load * 0.08 : 32) : AMBIENT_LT_TEMP_C;
+  const targetLtOutlet = ltRunning
+    ? (isEngineWarm ? 35 + load * 0.08 : 32) + swDelta * 0.7
+    : AMBIENT_LT_TEMP_C + Math.max(0, swDelta * 0.25);
   const ltOutletTemp =
     Math.round(smoothBlend(prev.vesselData.cooling.ltOutletTemp, targetLtOutlet, 0.25, dt) * 10) / 10;
   const ltInletTemp = Math.round((ltOutletTemp - (ltRunning ? 5 : 1)) * 10) / 10;
@@ -423,7 +712,8 @@ export function stepSimulation(
   const lubeFlow = Math.round(
     Math.max(systemState.lubeOilPump.flow || 0, systemState.lubeOilStandbyPump.flow || 0) * 10
   ) / 10;
-  const targetLubeTemp = isEngineWarm ? 45 + load * 0.12 : lubeRunning ? 40 : 30;
+  const bearingHeat = activeFaults['main-bearing-overheat'] ? 22 : 0;
+  const targetLubeTemp = (isEngineWarm ? 45 + load * 0.12 : lubeRunning ? 40 : 30) + bearingHeat;
   const lubeTemp =
     Math.round(smoothBlend(prev.vesselData.lubeOil.temperature, targetLubeTemp, 0.25, dt) * 10) / 10;
 
@@ -448,7 +738,7 @@ export function stepSimulation(
   });
 
   // Environmental metrics (EEOI safe from division by zero)
-  const fuelSulfurContent = prev.overrides.fuelSulfurContent ?? 0.1;
+  const fuelSulfurContent = prev.overrides.fuelSulfurContent ?? fuelSulfurDefault;
   const roundedPower = Math.round(power);
   const roundedFuel = Math.round(fuelConsumption * 10) / 10;
   const nox = isEngineWarm ? Math.round((14.2 + Math.sin(nextElapsed) * 0.2) * 100) / 100 : 0;
@@ -488,7 +778,7 @@ export function stepSimulation(
       htOutletTemp,
       ltInletTemp,
       ltOutletTemp,
-      seaWaterTemp: SEA_WATER_TEMP_C,
+      seaWaterTemp: conditions.seaWaterTemp,
       flowRate: Math.round((systemState.htCoolingPump.flow || 0) * 10) / 10,
       timestamp: now,
     },
@@ -562,22 +852,30 @@ export function stepSimulation(
           'AUTO-SHUTDOWN TRIP: Critical engine overheat sustained!',
           now
         );
-      } else if (htOutletTemp > 90 || maxCylTemp > 500) {
+      } else if (htOutletTemp > 90 || maxCylTemp > 500 || activeFaults['main-bearing-overheat']) {
         if (protectionStatus !== 'slowdown') {
           eventLog = appendLog(
             eventLog,
             'warning',
             'Main Engine',
-            'AUTO-SLOWDOWN engaged: Engine limited to 45 RPM due to high temperature',
+            activeFaults['main-bearing-overheat']
+              ? 'AUTO-SLOWDOWN engaged: Crankcase Oil Mist / Main Bearing Overheat (45 RPM max)'
+              : 'AUTO-SLOWDOWN engaged: Engine limited to 45 RPM due to high temperature',
             now
           );
         }
         protectionStatus = 'slowdown';
-        protectionReason =
-          maxCylTemp > 500
+        protectionReason = activeFaults['main-bearing-overheat']
+          ? 'Crankcase Oil Mist / Main Bearing Overheat'
+          : maxCylTemp > 500
             ? 'High cylinder temperature (> 500°C)'
             : 'High HT cooling temperature (> 90°C)';
-      } else if (protectionStatus === 'slowdown' && htOutletTemp < 85 && maxCylTemp < 465) {
+      } else if (
+        protectionStatus === 'slowdown' &&
+        htOutletTemp < 85 &&
+        maxCylTemp < 465 &&
+        !activeFaults['main-bearing-overheat']
+      ) {
         protectionStatus = 'normal';
         protectionReason = null;
         eventLog = appendLog(
@@ -594,6 +892,14 @@ export function stepSimulation(
     overheatDurationSec = 0;
   }
 
+  // Main Engine fuel draw from HFO Service (Day) Tank
+  if (systemState.mainEngine.status === 'running' && fuelConsumption > 1) {
+    fuelSystem.serviceTankPct = Math.max(
+      0,
+      fuelSystem.serviceTankPct - (fuelConsumption / 1200) * 0.28 * dt
+    );
+  }
+
   // 7. Evaluate alarms
   const alarmResult = evaluateAlarms(
     vesselData,
@@ -603,7 +909,9 @@ export function stepSimulation(
     prev.vesselData,
     blackoutActive,
     protectionStatus,
-    protectionReason
+    protectionReason,
+    activeFaults,
+    fuelSystem
   );
   vesselData.alarms = alarmResult.alarms;
 
@@ -639,10 +947,63 @@ export function stepSimulation(
     history = [...history, point].slice(-180);
   }
 
+  // 9. Advance active timed STCW drill (runs on real wall-clock dtSeconds)
+  if (activeDrill && activeDrill.status === 'active') {
+    const drillStepDt = Math.max(0.01, Math.min(dtSeconds, 0.5));
+    if (protectionStatus === 'shutdown') {
+      activeDrill.hadAutoShutdown = true;
+    }
+    const candidateState: SimulationState = {
+      ...prev,
+      systemState,
+      vesselData,
+      activeFaults,
+      operations,
+      fuelSystem,
+      blackoutActive,
+      protectionStatus,
+      activeDrill,
+    };
+    const { objectives, allDone } = evaluateDrillObjectives(activeDrill.id, candidateState);
+    if (allDone) {
+      const bonus = Math.round((activeDrill.remainingSeconds / activeDrill.totalSeconds) * 40);
+      activeDrill.status = 'passed';
+      activeDrill.score = Math.min(100, 60 + bonus);
+      activeDrill.summary = `Completed ${objectives.length}/${objectives.length} objectives with ${Math.ceil(activeDrill.remainingSeconds)}s left.`;
+      eventLog = appendLog(
+        eventLog,
+        'success',
+        'STCW Drill',
+        `PASSED ${activeDrill.title} — Score: ${activeDrill.score}/100`,
+        now
+      );
+    } else {
+      const nextRemaining = Math.max(0, activeDrill.remainingSeconds - drillStepDt);
+      activeDrill.remainingSeconds = nextRemaining;
+      if (nextRemaining <= 0) {
+        const doneCount = objectives.filter(o => o.done).length;
+        activeDrill.status = 'failed';
+        activeDrill.score = 0;
+        activeDrill.summary = `Time expired (${doneCount}/${objectives.length} objectives met).`;
+        eventLog = appendLog(
+          eventLog,
+          'critical',
+          'STCW Drill',
+          `FAILED ${activeDrill.title} — Time expired (${doneCount}/${objectives.length} objectives met).`,
+          now
+        );
+      }
+    }
+  }
+
   const next: SimulationState = {
     ...prev,
     systemState,
     vesselData,
+    activeFaults,
+    operations,
+    fuelSystem,
+    activeDrill,
     alarmHistory: alarmResult.alarmHistory,
     eventLog,
     history,
@@ -1080,6 +1441,74 @@ export function commandInjectFault(state: SimulationState, faultId: FaultId): Si
       'FAULT INJECTED: HT jacket water cooler fouling',
       now
     );
+  } else if (faultId === 'scavenge-air-fire') {
+    eventLog = appendLog(
+      eventLog,
+      'critical',
+      'Scavenge Receiver',
+      'FAULT INJECTED: SCAVENGE AIR BOX FIRE! Reduce ME < 45 RPM & discharge Scavenge CO₂!',
+      now
+    );
+  } else if (faultId === 'turbocharger-surge') {
+    eventLog = appendLog(
+      eventLog,
+      'warning',
+      'Turbocharger',
+      'FAULT INJECTED: Turbocharger surging — Reduce load below 50%!',
+      now
+    );
+  } else if (faultId === 'starting-air-leak') {
+    eventLog = appendLog(
+      eventLog,
+      'warning',
+      'Starting Air',
+      'FAULT INJECTED: Starting air receiver leak (-0.7 bar/s)',
+      now
+    );
+  } else if (faultId === 'lt-cooling-trip') {
+    systemState.ltCoolingPump.status = 'fault';
+    delete systemState.ltCoolingPump.transitionRemainingSec;
+    eventLog = appendLog(
+      eventLog,
+      'critical',
+      'LT Cooling Pump',
+      'FAULT INJECTED: LT / Sea Water Cooling Pump tripped!',
+      now
+    );
+  } else if (faultId === 'exhaust-valve-leak') {
+    eventLog = appendLog(
+      eventLog,
+      'warning',
+      'Main Engine',
+      'FAULT INJECTED: Cylinder #5 exhaust valve blow-by detected',
+      now
+    );
+  } else if (faultId === 'main-bearing-overheat') {
+    eventLog = appendLog(
+      eventLog,
+      'critical',
+      'Main Engine OMD',
+      'FAULT INJECTED: Crankcase Oil Mist High — Main Bearing Overheat!',
+      now
+    );
+  } else if (faultId === 'fuel-rack-sticking') {
+    eventLog = appendLog(
+      eventLog,
+      'warning',
+      'Main Engine Governor',
+      'FAULT INJECTED: Fuel rack sticking — governor RPM hunting!',
+      now
+    );
+  } else if (faultId === 'purifier-bowl-trip') {
+    systemState.hfoPurifier.status = 'fault';
+    delete systemState.hfoPurifier.transitionRemainingSec;
+    eventLog = appendLog(
+      eventLog,
+      'critical',
+      'HFO Purifier',
+      'FAULT INJECTED: HFO Purifier tripped on bowl vibration / sludge choke!',
+      now
+    );
   }
 
   return {
@@ -1100,6 +1529,12 @@ export function commandClearFault(state: SimulationState, faultId: FaultId): Sim
 
   if (faultId === 'lube-oil-pump-trip' && systemState.lubeOilPump.status === 'fault') {
     systemState.lubeOilPump.status = 'stopped';
+  }
+  if (faultId === 'lt-cooling-trip' && systemState.ltCoolingPump.status === 'fault') {
+    systemState.ltCoolingPump.status = 'stopped';
+  }
+  if (faultId === 'purifier-bowl-trip' && systemState.hfoPurifier.status === 'fault') {
+    systemState.hfoPurifier.status = 'stopped';
   }
   if (faultId === 'generator-blackout') {
     for (const gen of systemState.generators) {
@@ -1143,12 +1578,7 @@ export function commandClearAllFaults(state: SimulationState): SimulationState {
   return {
     ...state,
     systemState,
-    activeFaults: {
-      'lube-oil-pump-trip': false,
-      'cyl-3-injector-fault': false,
-      'ht-cooler-fouling': false,
-      'generator-blackout': false,
-    },
+    activeFaults: createDefaultFaults(),
     protectionStatus,
     protectionReason,
     eventLog: appendLog(
@@ -1178,6 +1608,10 @@ export function commandResetEquipmentFault(
   const activeFaults = { ...state.activeFaults };
   if (equipmentId === 'lube-oil-pump') {
     activeFaults['lube-oil-pump-trip'] = false;
+  } else if (equipmentId === 'lt-cooling-pump') {
+    activeFaults['lt-cooling-trip'] = false;
+  } else if (equipmentId === 'hfo-purifier') {
+    activeFaults['purifier-bowl-trip'] = false;
   } else if (equipmentId.startsWith('generator-')) {
     const anyGenFaulted = systemState.generators.some(g => g.status === 'fault');
     if (!anyGenFaulted) {
@@ -1194,6 +1628,304 @@ export function commandResetEquipmentFault(
       'info',
       eq.name,
       `Reset fault on ${eq.name} (ready to restart)`,
+      now
+    ),
+    lastUpdatedAt: now,
+    version: state.version + 1,
+  };
+}
+
+export function commandSetConditions(
+  state: SimulationState,
+  partial: Partial<EnvironmentalConditions>
+): SimulationState {
+  const now = Date.now();
+  const conditions: EnvironmentalConditions = {
+    ...state.conditions,
+    ...partial,
+  };
+  return {
+    ...state,
+    conditions,
+    eventLog: appendLog(
+      state.eventLog,
+      'info',
+      'Conditions',
+      `Environment updated: SW ${conditions.seaWaterTemp}°C · ${conditions.seaState.toUpperCase()} sea · ${conditions.fuelGrade}`,
+      now
+    ),
+    lastUpdatedAt: now,
+    version: state.version + 1,
+  };
+}
+
+export function commandStartBlowThrough(
+  state: SimulationState
+): { next: SimulationState; result: { success: boolean; message: string } } {
+  if (
+    state.systemState.mainEngine.status === 'running' ||
+    state.systemState.mainEngine.status === 'starting'
+  ) {
+    return {
+      next: state,
+      result: { success: false, message: 'Stop Main Engine before performing Air Blow-Through' },
+    };
+  }
+  if (state.systemState.turningGear.status === 'running') {
+    return {
+      next: state,
+      result: { success: false, message: 'Disengage Turning Gear before Air Blow-Through' },
+    };
+  }
+  const airPressure = state.systemState.startingAirCompressor.pressure || 0;
+  if (airPressure < 25) {
+    return {
+      next: state,
+      result: { success: false, message: 'Starting Air >= 25.0 bar required for Air Blow-Through' },
+    };
+  }
+  if (state.operations.blowThroughRemainingSec > 0) {
+    return {
+      next: state,
+      result: { success: false, message: 'Air Blow-Through already in progress' },
+    };
+  }
+
+  const now = Date.now();
+  const systemState: SystemState = JSON.parse(JSON.stringify(state.systemState));
+  systemState.startingAirCompressor.pressure = Math.max(
+    0,
+    Math.round((airPressure - 1.2) * 10) / 10
+  );
+
+  return {
+    next: {
+      ...state,
+      systemState,
+      operations: {
+        ...state.operations,
+        blowThroughRemainingSec: 5.0,
+        blowThroughCompleted: false,
+      },
+      eventLog: appendLog(
+        state.eventLog,
+        'info',
+        'Air Blow-Through',
+        'Initiated 5s starting-air cylinder blow-through (indicator cocks open).',
+        now
+      ),
+      lastUpdatedAt: now,
+      version: state.version + 1,
+    },
+    result: { success: true, message: 'Air Blow-Through running (5s)...' },
+  };
+}
+
+export function commandToggleJacketPreheat(
+  state: SimulationState
+): { next: SimulationState; result: { success: boolean; message: string } } {
+  const hasPower = state.systemState.generators.some(g => g.status === 'running');
+  if (!state.operations.jacketPreheatActive && !hasPower) {
+    return {
+      next: state,
+      result: {
+        success: false,
+        message: 'Cannot enable Jacket Pre-Heat - No generator running (440V bus dead).',
+      },
+    };
+  }
+
+  const now = Date.now();
+  const nextActive = !state.operations.jacketPreheatActive;
+  return {
+    next: {
+      ...state,
+      operations: {
+        ...state.operations,
+        jacketPreheatActive: nextActive,
+      },
+      eventLog: appendLog(
+        state.eventLog,
+        'info',
+        'Jacket Pre-Heater',
+        nextActive
+          ? 'Jacket Water Pre-Heater ON (warming cylinder liners toward 65°C)'
+          : 'Jacket Water Pre-Heater switched OFF',
+        now
+      ),
+      lastUpdatedAt: now,
+      version: state.version + 1,
+    },
+    result: {
+      success: true,
+      message: nextActive ? 'Jacket Pre-Heater ON (target 65°C)' : 'Jacket Pre-Heater OFF',
+    },
+  };
+}
+
+export function commandDischargeScavengeCo2(
+  state: SimulationState
+): { next: SimulationState; result: { success: boolean; message: string } } {
+  if (state.operations.scavengeCo2RemainingSec > 0) {
+    return {
+      next: state,
+      result: { success: false, message: 'Scavenge CO₂ flood already discharging' },
+    };
+  }
+
+  const now = Date.now();
+  return {
+    next: {
+      ...state,
+      operations: {
+        ...state.operations,
+        scavengeCo2RemainingSec: 8.0,
+      },
+      eventLog: appendLog(
+        state.eventLog,
+        'warning',
+        'CO₂ Fire Suppression',
+        'Discharging Scavenge Space CO₂ flooding bank (8s)...',
+        now
+      ),
+      lastUpdatedAt: now,
+      version: state.version + 1,
+    },
+    result: { success: true, message: 'Scavenge CO₂ discharging (8s)...' },
+  };
+}
+
+export function commandStartDrill(state: SimulationState, drillId: DrillId): SimulationState {
+  const def = DRILL_CATALOG.find(d => d.id === drillId) ?? DRILL_CATALOG[0];
+  let next = createInitialSimulationState(def.initialScenario);
+  next.version = state.version + 1;
+  next.simSpeed = 1;
+  next.conditions = { ...state.conditions };
+
+  for (const faultId of def.initialFaults) {
+    next = commandInjectFault(next, faultId);
+  }
+
+  const now = Date.now();
+  const activeDrill: ActiveDrillState = {
+    id: def.id,
+    title: def.title,
+    totalSeconds: def.durationSeconds,
+    remainingSeconds: def.durationSeconds,
+    status: 'active',
+    hadAutoShutdown: false,
+    score: null,
+    summary: null,
+  };
+
+  return {
+    ...next,
+    activeDrill,
+    eventLog: appendLog(
+      next.eventLog,
+      'warning',
+      'STCW Drill',
+      `STARTED TIMED DRILL: ${def.title} (${def.durationSeconds}s limit)`,
+      now
+    ),
+    lastUpdatedAt: now,
+    version: next.version + 1,
+  };
+}
+
+export function commandStopDrill(state: SimulationState): SimulationState {
+  const now = Date.now();
+  return {
+    ...state,
+    activeDrill: null,
+    eventLog: appendLog(state.eventLog, 'info', 'STCW Drill', 'Exited timed drill mode.', now),
+    lastUpdatedAt: now,
+    version: state.version + 1,
+  };
+}
+
+export function commandTriggerDesludge(
+  state: SimulationState
+): { next: SimulationState; result: { success: boolean; message: string } } {
+  if (state.systemState.hfoPurifier.status !== 'running') {
+    return {
+      next: state,
+      result: { success: false, message: 'Start HFO Purifier before triggering a desludge shoot' },
+    };
+  }
+  if ((state.systemState.hfoPurifier.speed || 0) < 5000) {
+    return {
+      next: state,
+      result: { success: false, message: 'Wait for HFO Purifier bowl >= 5,000 RPM before desludging' },
+    };
+  }
+  if (state.fuelSystem.desludgeRemainingSec > 0) {
+    return {
+      next: state,
+      result: { success: false, message: 'Purifier desludge shoot already in progress' },
+    };
+  }
+
+  const now = Date.now();
+  return {
+    next: {
+      ...state,
+      fuelSystem: {
+        ...state.fuelSystem,
+        desludgeRemainingSec: 3.5,
+        desludgeCooldownSec: 45,
+        sludgeTankPct: Math.min(100, state.fuelSystem.sludgeTankPct + 2.2),
+      },
+      eventLog: appendLog(
+        state.eventLog,
+        'info',
+        'HFO Purifier',
+        'Manual desludge shoot fired -> discharging sludge to Sludge Tank.',
+        now
+      ),
+      lastUpdatedAt: now,
+      version: state.version + 1,
+    },
+    result: { success: true, message: 'Purifier desludge shoot firing (3.5s)...' },
+  };
+}
+
+export function commandTogglePurifierHeater(state: SimulationState): SimulationState {
+  const now = Date.now();
+  const nextActive = !state.fuelSystem.purifierHeaterActive;
+  return {
+    ...state,
+    fuelSystem: {
+      ...state.fuelSystem,
+      purifierHeaterActive: nextActive,
+    },
+    eventLog: appendLog(
+      state.eventLog,
+      'info',
+      'HFO Purifier Heater',
+      nextActive
+        ? 'HFO Purifier steam/electric heater switched ON (target 98°C)'
+        : 'HFO Purifier heater switched OFF',
+      now
+    ),
+    lastUpdatedAt: now,
+    version: state.version + 1,
+  };
+}
+
+export function commandDrainSludgeTank(state: SimulationState): SimulationState {
+  const now = Date.now();
+  return {
+    ...state,
+    fuelSystem: {
+      ...state.fuelSystem,
+      sludgeTankPct: 8,
+    },
+    eventLog: appendLog(
+      state.eventLog,
+      'success',
+      'Sludge Tank',
+      'Pumped Sludge Tank down to shore reception / incinerator tank (8%).',
       now
     ),
     lastUpdatedAt: now,

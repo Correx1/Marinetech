@@ -82,6 +82,7 @@ export function findEquipmentInState(systemState: SystemState, equipmentId: stri
   if (systemState.startingAirCompressor.id === equipmentId) return systemState.startingAirCompressor;
   if (systemState.turningGear.id === equipmentId) return systemState.turningGear;
   if (systemState.fuelTransferPump.id === equipmentId) return systemState.fuelTransferPump;
+  if (systemState.hfoPurifier.id === equipmentId) return systemState.hfoPurifier;
   if (systemState.ballastPump.id === equipmentId) return systemState.ballastPump;
   if (systemState.firePump.id === equipmentId) return systemState.firePump;
 
@@ -127,6 +128,29 @@ export function checkCanStartEquipment(
       success: false,
       message:
         'Cannot start auxiliary equipment - No generator running. Start at least one generator first for electrical power.',
+    };
+  }
+
+  if (
+    equipmentId === 'starting-air-compressor' &&
+    equipment.autoMode &&
+    (equipment.pressure || 0) >= 29.9
+  ) {
+    return {
+      success: false,
+      message:
+        'Starting Air Receiver is already full (30.0 bar) in AUTO mode - auto-recharges below 25 bar. Switch to MANUAL to run continuously.',
+    };
+  }
+
+  if (
+    equipmentId === 'fuel-oil-pump' &&
+    state.fuelSystem.serviceTankPct < 1
+  ) {
+    return {
+      success: false,
+      message:
+        'HFO Service Tank is EMPTY (< 1%) - start Fuel Transfer Pump & HFO Purifier to refill day tank!',
     };
   }
 

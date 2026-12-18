@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useGlobalSystem } from '@/context/GlobalSystemContext';
 import { useRealtimeData } from '@/hooks/useRealtimeData';
 import EquipmentControl from '@/components/controls/EquipmentControl';
-import MainEngineMimic from '@/components/mimic/MainEngineMimic';
+import MainEngine3D from '@/components/mimic/MainEngine3D';
 import CircularGauge from '@/components/gauges/CircularGauge';
 import { getSeverityLevel } from '@/lib/thresholds';
 import { Activity, AlertTriangle, CheckCircle2, Gauge, Wind, X } from 'lucide-react';
@@ -92,7 +92,7 @@ function AlarmsPanel() {
               </span>
               <span className="text-[11px] text-slate-400">{alarm.system}</span>
               <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-                {format(new Date(alarm.timestamp), 'HH:mm:ss')}
+                {alarm.timestamp > 0 ? format(new Date(alarm.timestamp), 'HH:mm:ss') : '--:--:--'}
               </span>
             </div>
             <p className="text-xs font-medium text-slate-100">{alarm.message}</p>
@@ -115,15 +115,7 @@ function AlarmsPanel() {
 }
 
 function MimicPanel() {
-  const { systemState, vesselData } = useGlobalSystem();
-  return (
-    <MainEngineMimic
-      systemState={systemState}
-      lubeOilPressure={vesselData.lubeOil.pressure}
-      coolingWaterTemp={vesselData.cooling.htOutletTemp}
-      fuelPressure={systemState.fuelOilPump.pressure || 0}
-    />
-  );
+  return <MainEngine3D />;
 }
 
 function OverviewPanel() {

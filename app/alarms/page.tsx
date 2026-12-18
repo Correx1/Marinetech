@@ -168,7 +168,7 @@ export default function AlarmsPage() {
                 {eventLog.map(entry => (
                   <div key={entry.id} className="px-4 py-3 flex items-start gap-3 text-xs">
                     <span className="font-mono text-slate-500 shrink-0 tabular-nums">
-                      {format(new Date(entry.timestamp), 'HH:mm:ss')}
+                      {entry.timestamp > 0 ? format(new Date(entry.timestamp), 'HH:mm:ss') : '--:--:--'}
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded text-[10px] font-medium shrink-0 uppercase ${
@@ -222,7 +222,7 @@ export default function AlarmsPage() {
                       <span className="text-xs text-slate-400">{alarm.system}</span>
                       <span className="flex items-center gap-1 text-xs font-mono text-slate-500 tabular-nums">
                         <Clock className="w-3 h-3" />
-                        {format(new Date(alarm.timestamp), 'HH:mm:ss')}
+                        {alarm.timestamp > 0 ? format(new Date(alarm.timestamp), 'HH:mm:ss') : '--:--:--'}
                       </span>
                     </div>
                     <p className="text-sm font-medium text-slate-100">{alarm.message}</p>

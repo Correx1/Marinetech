@@ -452,7 +452,7 @@ export default function Dashboard() {
                           </span>
                           <span className="text-xs text-slate-400">{alarm.system}</span>
                           <span className="text-xs font-mono text-slate-500 tabular-nums">
-                            {format(new Date(alarm.timestamp), 'HH:mm:ss')}
+                            {alarm.timestamp > 0 ? format(new Date(alarm.timestamp), 'HH:mm:ss') : '--:--:--'}
                           </span>
                         </div>
                         <p className="text-sm font-medium text-slate-100">{alarm.message}</p>

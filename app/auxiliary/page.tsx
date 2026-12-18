@@ -1,21 +1,37 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { useGlobalSystem } from '@/context/GlobalSystemContext';
 import { useRealtimeData } from '@/hooks/useRealtimeData';
-import { Zap, Droplets, AlertTriangle } from 'lucide-react';
-import EquipmentControl from '@/components/controls/EquipmentControl';
+import AuxiliaryPlant3D from '@/components/mimic/AuxiliaryPlant3D';
+import FuelOilPlant3D from '@/components/mimic/FuelOilPlant3D';
+import EngineRoomDrawer, { DrawerTab } from '@/components/layout/EngineRoomDrawer';
+import {
+  Zap,
+  AlertTriangle,
+  Sliders,
+  Activity,
+  AlertOctagon,
+  Bell,
+  BookOpen,
+  Droplets,
+} from 'lucide-react';
 
 export default function AuxiliaryPage() {
-  const {
-    systemState,
-    blackoutActive,
-    startEquipment,
-    stopEquipment,
-    toggleAutoMode,
-    toggleLocalControl,
-    resetEquipmentFault,
-  } = useGlobalSystem();
+  const { systemState, fuelSystem, blackoutActive } = useGlobalSystem();
   const { data } = useRealtimeData();
+
+  const [plantView, setPlantView] = useState<'power' | 'fuel'>('power');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('controls');
+  const [selectedCylinder, setSelectedCylinder] = useState(0);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('view') === 'fuel') {
+      queueMicrotask(() => setPlantView('fuel'));
+    }
+  }, []);
 
   const runningGenerators = data.auxiliary.generators.filter(g => g.running);
   const totalDemandKW = runningGenerators.reduce((sum, g) => sum + g.power, 0);
@@ -24,208 +40,183 @@ export default function AuxiliaryPage() {
     availableCapacityKW > 0 ? Math.min(100, (totalDemandKW / availableCapacityKW) * 100) : 0;
   const busVoltage = runningGenerators.length > 0 ? runningGenerators[0].voltage : 0;
   const busFrequency = runningGenerators.length > 0 ? runningGenerators[0].frequency : 0;
+  const unackedCount = data.alarms.filter(a => !a.acknowledged).length;
+
+  const drawerButtons: { id: DrawerTab; label: string; icon: typeof Sliders; badge?: number }[] = [
+    { id: 'controls', label: 'Controls', icon: Sliders },
+    { id: 'telemetry', label: 'Telemetry', icon: Activity },
+    { id: 'faults', label: 'Faults', icon: AlertOctagon },
+    { id: 'alarms', label: 'Alarms', icon: Bell, badge: unackedCount },
+    { id: 'copilot', label: 'Copilot', icon: BookOpen },
+  ];
 
   return (
     <div className="min-h-screen bg-[#070d18] text-slate-100">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-        <div className="flex items-center justify-between">
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">
-            Auxiliary &amp; 440V Switchboard
-          </h1>
-          {blackoutActive || runningGenerators.length === 0 ? (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-medium">
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span>Dead Bus / Blackout</span>
-            </span>
-          ) : (
-            <span className="px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-xs font-medium">
-              Bus Energized ({runningGenerators.length} Gen Online)
-            </span>
-          )}
-        </div>
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 space-y-3">
+        {/* Single Slim Top Toolbar: Title + View Switcher + Bus Readout + Drawer Triggers */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-base sm:text-lg font-semibold tracking-tight text-slate-100">
+              Auxiliary &amp; Fuel Plant
+            </h1>
 
-        {/* 440V Main Switchboard Bus */}
-        <section className="bg-[#0d1729] border border-slate-800 rounded-xl p-5 space-y-4">
-          <div className="flex items-center gap-2">
-            <Zap className="w-4 h-4 text-sky-400" />
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Main Switchboard Busbar
-            </h2>
-          </div>
+            {/* Clean 2-Tab Plant Switcher */}
+            <div className="flex items-center gap-1 bg-[#0d1729] p-1 rounded-lg border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setPlantView('power')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                  plantView === 'power'
+                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/35'
+                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>440V Power &amp; Aux</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlantView('fuel')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                  plantView === 'fuel'
+                    ? 'bg-amber-500/20 text-amber-200 border border-amber-500/35'
+                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <Droplets className="w-3.5 h-3.5 text-amber-400" />
+                <span>Fuel Oil &amp; Purifier 3D</span>
+                <span className="font-mono text-[10px] text-amber-300">
+                  {fuelSystem.serviceTankPct.toFixed(0)}%
+                </span>
+              </button>
+            </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div className="bg-[#091120] border border-slate-800 rounded-lg p-3.5">
-              <div className="text-xs text-slate-400">Bus Voltage</div>
-              <div className="text-2xl font-semibold font-mono text-slate-50 tabular-nums mt-1">
-                {busVoltage.toFixed(1)}{' '}
-                <span className="text-xs font-normal text-slate-400">V</span>
-              </div>
-            </div>
-            <div className="bg-[#091120] border border-slate-800 rounded-lg p-3.5">
-              <div className="text-xs text-slate-400">Frequency</div>
-              <div className="text-2xl font-semibold font-mono text-slate-50 tabular-nums mt-1">
-                {busFrequency.toFixed(1)}{' '}
-                <span className="text-xs font-normal text-slate-400">Hz</span>
-              </div>
-            </div>
-            <div className="bg-[#091120] border border-slate-800 rounded-lg p-3.5">
-              <div className="text-xs text-slate-400">Total Demand</div>
-              <div className="text-2xl font-semibold font-mono text-slate-50 tabular-nums mt-1">
-                {totalDemandKW}{' '}
-                <span className="text-xs font-normal text-slate-400">kW</span>
-              </div>
-            </div>
-            <div className="bg-[#091120] border border-slate-800 rounded-lg p-3.5">
-              <div className="text-xs text-slate-400">Available Capacity</div>
-              <div className="text-2xl font-semibold font-mono text-emerald-400 tabular-nums mt-1">
-                {availableCapacityKW}{' '}
-                <span className="text-xs font-normal text-slate-400">kW</span>
-              </div>
-            </div>
-          </div>
+            {blackoutActive || runningGenerators.length === 0 ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/35 text-rose-300 text-xs font-medium">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>Dead Bus / Blackout</span>
+              </span>
+            ) : (
+              <span className="px-2.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-xs font-medium">
+                Bus Live ({runningGenerators.length} Gen)
+              </span>
+            )}
 
-          <div className="bg-[#091120] border border-slate-800 rounded-lg p-3.5 space-y-3">
-            <div className="flex justify-between text-xs text-slate-400">
-              <span>Bus Utilization</span>
-              <span className="font-mono text-slate-200 tabular-nums">
-                {busUtilizationPct.toFixed(1)}% ({totalDemandKW} / {availableCapacityKW} kW)
+            <div className="hidden xl:flex items-center gap-2 bg-[#0d1729] border border-slate-800 rounded-lg px-2.5 py-1 text-xs font-mono tabular-nums">
+              <span className="text-slate-200">{busVoltage.toFixed(0)}V</span>
+              <span className="text-slate-600">&middot;</span>
+              <span className="text-slate-200">{busFrequency.toFixed(1)}Hz</span>
+              <span className="text-slate-600">&middot;</span>
+              <span className="text-sky-400">
+                {totalDemandKW}/{availableCapacityKW} kW ({busUtilizationPct.toFixed(0)}%)
               </span>
             </div>
-            <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
-              <div
-                className={`h-full transition-all duration-300 ${
-                  busUtilizationPct > 90
-                    ? 'bg-rose-400'
-                    : busUtilizationPct > 75
-                      ? 'bg-amber-400'
-                      : 'bg-sky-400'
-                }`}
-                style={{ width: `${busUtilizationPct}%` }}
-              />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-              {systemState.generators.map(gen => {
-                const breakerClosed = gen.status === 'running';
-                const faulted = gen.status === 'fault';
-                return (
-                  <div
-                    key={gen.id}
-                    className="flex items-center justify-between px-3 py-1.5 rounded-md bg-[#0d1729] border border-slate-800"
-                  >
-                    <span className="text-slate-300">{gen.name} ACB</span>
-                    <span
-                      className={`font-mono font-medium ${
-                        faulted
-                          ? 'text-rose-400'
-                          : breakerClosed
-                            ? 'text-emerald-400'
-                            : 'text-slate-500'
-                      }`}
-                    >
-                      {faulted ? 'TRIPPED' : breakerClosed ? 'CLOSED' : 'OPEN'}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        {/* Unified Diesel Generators (Control + Live Telemetry) */}
-        <section className="space-y-3">
-          <div className="flex items-center gap-2">
-            <Zap className="w-4 h-4 text-sky-400" />
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Diesel Generators &amp; Load Sharing
-            </h2>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {systemState.generators.map((gen, idx) => {
-              const genTelemetry = data.auxiliary.generators[idx];
+          <div className="flex flex-wrap items-center gap-1 bg-[#0d1729] p-1 rounded-xl border border-slate-800">
+            {drawerButtons.map(btn => {
+              const Icon = btn.icon;
+              const active = drawerOpen && drawerTab === btn.id;
               return (
-                <div key={gen.id} className="space-y-2 flex flex-col">
-                  <div className="flex-1">
-                    <EquipmentControl
-                      equipment={gen}
-                      onStart={() => startEquipment(gen.id)}
-                      onStop={() => stopEquipment(gen.id)}
-                      onToggleAuto={() => toggleAutoMode(gen.id)}
-                      onToggleLocal={() => toggleLocalControl(gen.id)}
-                      onResetFault={() => resetEquipmentFault(gen.id)}
-                    />
-                  </div>
-                  <div className="bg-[#0d1729] border border-slate-800 rounded-xl px-4 py-3 text-xs space-y-2">
-                    <div className="flex justify-between items-center">
-                      <span className="text-slate-400">Output &amp; Bus Freq</span>
-                      <span className="font-mono text-slate-200 tabular-nums">
-                        {genTelemetry?.running
-                          ? `${genTelemetry.power} kW · ${genTelemetry.frequency.toFixed(1)} Hz`
-                          : 'Offline'}
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                      <div
-                        className={`h-full transition-all ${
-                          (genTelemetry?.load || 0) > 90 ? 'bg-rose-400' : 'bg-sky-400'
-                        }`}
-                        style={{
-                          width: `${Math.min(100, genTelemetry?.running ? genTelemetry.load : 0)}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                </div>
+                <button
+                  key={btn.id}
+                  type="button"
+                  onClick={() => {
+                    if (active) {
+                      setDrawerOpen(false);
+                    } else {
+                      setDrawerTab(btn.id);
+                      setDrawerOpen(true);
+                    }
+                  }}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                      : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 text-sky-400" />
+                  <span>{btn.label}</span>
+                  {btn.badge !== undefined && btn.badge > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-rose-500/20 text-rose-400 font-mono text-[10px]">
+                      {btn.badge}
+                    </span>
+                  )}
+                </button>
               );
             })}
           </div>
-        </section>
+        </div>
 
-        {/* Pumps & Compressed Air */}
-        <section className="space-y-3">
-          <div className="flex items-center gap-2">
-            <Droplets className="w-4 h-4 text-sky-400" />
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Auxiliary Pumps &amp; Compressed Air
-            </h2>
-          </div>
+        {/* 3D Interactive Plant Stage */}
+        {plantView === 'fuel' ? <FuelOilPlant3D /> : <AuxiliaryPlant3D />}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <EquipmentControl
-              equipment={systemState.startingAirCompressor}
-              onStart={() => startEquipment('starting-air-compressor')}
-              onStop={() => stopEquipment('starting-air-compressor')}
-              onToggleAuto={() => toggleAutoMode('starting-air-compressor')}
-              onToggleLocal={() => toggleLocalControl('starting-air-compressor')}
-              onResetFault={() => resetEquipmentFault('starting-air-compressor')}
-            />
-            <EquipmentControl
-              equipment={systemState.fuelTransferPump}
-              onStart={() => startEquipment('fuel-transfer-pump')}
-              onStop={() => stopEquipment('fuel-transfer-pump')}
-              onToggleAuto={() => toggleAutoMode('fuel-transfer-pump')}
-              onToggleLocal={() => toggleLocalControl('fuel-transfer-pump')}
-              onResetFault={() => resetEquipmentFault('fuel-transfer-pump')}
-            />
-            <EquipmentControl
-              equipment={systemState.ballastPump}
-              onStart={() => startEquipment('ballast-pump')}
-              onStop={() => stopEquipment('ballast-pump')}
-              onToggleAuto={() => toggleAutoMode('ballast-pump')}
-              onToggleLocal={() => toggleLocalControl('ballast-pump')}
-              onResetFault={() => resetEquipmentFault('ballast-pump')}
-            />
-            <EquipmentControl
-              equipment={systemState.firePump}
-              onStart={() => startEquipment('fire-pump')}
-              onStop={() => stopEquipment('fire-pump')}
-              onToggleAuto={() => toggleAutoMode('fire-pump')}
-              onToggleLocal={() => toggleLocalControl('fire-pump')}
-              onResetFault={() => resetEquipmentFault('fire-pump')}
-            />
-          </div>
+        {/* Compact Generator Load & Breaker Strip */}
+        <section className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {systemState.generators.map((gen, idx) => {
+            const tele = data.auxiliary.generators[idx];
+            const closed = gen.status === 'running';
+            const faulted = gen.status === 'fault';
+            return (
+              <div
+                key={gen.id}
+                className={`border rounded-xl p-3 space-y-2 text-xs transition-colors ${
+                  faulted
+                    ? 'bg-rose-950/35 border-rose-500/40'
+                    : closed
+                      ? 'bg-emerald-950/25 border-emerald-500/35'
+                      : 'bg-[#0d1729] border-slate-800'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-slate-100 flex items-center gap-1.5">
+                    <Zap className={`w-3.5 h-3.5 ${closed ? 'text-emerald-400' : 'text-sky-400'}`} />
+                    <span>{gen.name}</span>
+                  </span>
+                  <span
+                    className={`font-mono font-medium ${
+                      faulted
+                        ? 'text-rose-400'
+                        : closed
+                          ? 'text-emerald-400'
+                          : 'text-slate-500'
+                    }`}
+                  >
+                    {faulted ? 'ACB TRIPPED' : closed ? 'ACB CLOSED' : 'ACB OPEN'}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-400 font-mono tabular-nums">
+                  <span>{tele?.running ? `${tele.power} kW (${tele.load.toFixed(1)}%)` : 'Offline'}</span>
+                  <span>{gen.runningHours.toFixed(1)} h</span>
+                </div>
+                <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full transition-all ${
+                      (tele?.load || 0) > 90
+                        ? 'bg-rose-400'
+                        : closed
+                          ? 'bg-emerald-400'
+                          : 'bg-sky-400'
+                    }`}
+                    style={{ width: `${Math.min(100, tele?.running ? tele.load : 0)}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
         </section>
       </div>
+
+      {/* Unified Slide-Over Side Drawer */}
+      <EngineRoomDrawer
+        open={drawerOpen}
+        activeTab={drawerTab}
+        onTabChange={setDrawerTab}
+        onClose={() => setDrawerOpen(false)}
+        selectedCylinder={selectedCylinder}
+        onSelectCylinder={setSelectedCylinder}
+        defaultGroup="auxiliary"
+      />
     </div>
   );
 }

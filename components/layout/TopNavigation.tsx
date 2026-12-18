@@ -5,9 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Activity,
-  Gauge,
   Wind,
-  AlertTriangle,
   BookOpen,
   Grid3x3,
   Volume2,
@@ -19,12 +17,15 @@ import {
   Pause,
   FastForward,
   BellOff,
+  GraduationCap,
   Lightbulb,
 } from 'lucide-react';
+import { EDUCATION_CARD_LIST } from '@/lib/simulation/educationCards';
 import { useGlobalSystem } from '@/context/GlobalSystemContext';
 import { useClock } from '@/hooks/useClock';
 import { SCENARIO_METADATA } from '@/lib/simulation/scenarios';
 import { ScenarioId, SimSpeed } from '@/types/simulation';
+import TopBarDropdowns, { BlockedActionToast } from '@/components/layout/TopBarDropdowns';
 
 const SPEED_OPTIONS: SimSpeed[] = [1, 2, 5, 10];
 
@@ -32,6 +33,7 @@ export default function TopNavigation() {
   const pathname = usePathname();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [estopModalOpen, setEstopModalOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
   const clock = useClock();
 
   const {
@@ -51,10 +53,12 @@ export default function TopNavigation() {
     togglePaused,
     setSimSpeed,
     loadScenario,
+    activeEducationCard,
+    masteredQuizIds,
+    openEducationCard,
   } = useGlobalSystem();
 
   const unackedCount = vesselData.alarms.filter(a => !a.acknowledged).length;
-  const hasCritical = vesselData.alarms.some(a => a.severity === 'critical' && !a.acknowledged);
   const showSilenceButton = !hornSilenced && unackedCount > 0;
 
   const runningEquipment = [
@@ -68,6 +72,7 @@ export default function TopNavigation() {
     systemState.turningGear.status === 'running' ? 'Turning Gear' : null,
     ...systemState.generators.filter(g => g.status === 'running').map(g => g.name),
     systemState.fuelTransferPump.status === 'running' ? 'Fuel Transfer Pump' : null,
+    systemState.hfoPurifier.status === 'running' ? 'HFO Purifier' : null,
     systemState.ballastPump.status === 'running' ? 'Ballast Pump' : null,
     systemState.firePump.status === 'running' ? 'Fire Pump' : null,
   ].filter(Boolean) as string[];
@@ -87,11 +92,9 @@ export default function TopNavigation() {
 
   const navLinks = [
     { href: '/', label: 'Home', icon: Activity },
-    { href: '/dashboard', label: 'Dashboard', icon: Gauge },
-    { href: '/control', label: 'Control', icon: Activity },
+    { href: '/control', label: 'Main Engine', icon: Activity },
     { href: '/auxiliary', label: 'Auxiliary', icon: Wind },
-    { href: '/alarms', label: 'Alarms', icon: AlertTriangle, badge: unackedCount },
-    { href: '/split-view', label: 'Split', icon: Grid3x3 },
+    { href: '/split-view', label: 'Split View', icon: Grid3x3 },
     { href: '/manual', label: 'Manual', icon: BookOpen },
   ];
 
@@ -107,16 +110,16 @@ export default function TopNavigation() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
           <div className="flex items-center justify-between h-14">
             {/* Brand + Primary Nav */}
-            <div className="flex items-center gap-6">
-              <Link href="/" className="flex items-center gap-2.5 shrink-0">
-                <div className="w-8 h-8 bg-sky-500/10 border border-sky-500/25 rounded-lg flex items-center justify-center">
+            <div className="flex items-center gap-3 xl:gap-5 min-w-0">
+              <Link href="/" className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+                <div className="w-8 h-8 bg-sky-500/10 border border-sky-500/25 rounded-lg flex items-center justify-center shrink-0">
                   <Activity className="w-4 h-4 text-sky-400" />
                 </div>
                 <div className="leading-none">
-                  <div className="text-sm font-semibold tracking-tight text-slate-100">
+                  <div className="text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap">
                     MV MARINETECH
                   </div>
-                  <div className="text-[11px] text-slate-400 mt-0.5 hidden sm:block">
+                  <div className="text-[11px] text-slate-400 mt-0.5 hidden xl:block whitespace-nowrap">
                     6S50ME-C Simulator
                   </div>
                 </div>
@@ -130,25 +133,14 @@ export default function TopNavigation() {
                     <Link
                       key={link.href}
                       href={link.href}
-                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                         isActive
                           ? 'bg-sky-500/15 text-sky-400 border border-sky-500/25'
                           : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60 border border-transparent'
                       }`}
                     >
-                      <Icon className="w-3.5 h-3.5" />
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
                       <span>{link.label}</span>
-                      {link.badge !== undefined && link.badge > 0 && (
-                        <span
-                          className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-semibold tabular-nums ${
-                            hasCritical
-                              ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
-                              : 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
-                          }`}
-                        >
-                          {link.badge}
-                        </span>
-                      )}
                     </Link>
                   );
                 })}
@@ -156,9 +148,12 @@ export default function TopNavigation() {
             </div>
 
             {/* Right Utility Controls */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 shrink-0">
+              {/* Guide & Notifications Dropdown Cards */}
+              <TopBarDropdowns alertsOpen={alertsOpen} onSetAlertsOpen={setAlertsOpen} />
+
               {/* Unified Simulation Pill */}
-              <div className="hidden lg:flex items-center bg-[#0d1729] border border-slate-800 rounded-lg overflow-hidden">
+              <div className="hidden lg:flex items-center bg-[#0d1729] border border-slate-800 rounded-lg overflow-hidden shrink-0">
                 <div className="flex items-center gap-1.5 px-2.5 border-r border-slate-800">
                   <span className={`w-1.5 h-1.5 rounded-full ${statusDot}`} />
                   <select
@@ -196,33 +191,45 @@ export default function TopNavigation() {
                 </button>
               </div>
 
-              {/* Quiet Utility Icons */}
+              {/* Quiet Audio, Learning & Horn Controls */}
               <div className="hidden lg:flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={toggleGuideVisible}
-                  className={`p-1.5 rounded-lg border transition-colors ${
-                    guideVisible
-                      ? 'bg-sky-500/15 border-sky-500/30 text-sky-400'
-                      : 'bg-transparent border-transparent text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
-                  }`}
-                  title={guideVisible ? 'Hide Quick Guide' : 'Show Quick Guide'}
-                  aria-label="Toggle Quick Guide"
+                  onClick={() => openEducationCard()}
+                  className="relative p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/60 transition-colors"
+                  title={`Chief Engineer Troubleshooting & Debrief (${masteredQuizIds.length}/${EDUCATION_CARD_LIST.length} mastered)`}
+                  aria-label="Open Troubleshooting and Education Cards"
                 >
-                  <Lightbulb className="w-4 h-4" />
+                  <GraduationCap
+                    className={`w-4 h-4 ${
+                      activeEducationCard ? 'text-emerald-400' : 'text-slate-400'
+                    }`}
+                  />
+                  {activeEducationCard && (
+                    <span
+                      className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full pulse-glow ${
+                        activeEducationCard.phase === 'active'
+                          ? 'bg-amber-400'
+                          : 'bg-emerald-400'
+                      }`}
+                    />
+                  )}
                 </button>
 
                 <button
                   type="button"
                   onClick={toggleSound}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/60 transition-colors"
-                  title={soundEnabled ? 'Mute audio' : 'Enable audio'}
+                  className="relative p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/60 transition-colors"
+                  title={soundEnabled ? 'Mute engine room audio' : 'Enable engine room audio'}
                   aria-label="Toggle audio"
                 >
                   {soundEnabled ? (
                     <Volume2 className="w-4 h-4 text-sky-400" />
                   ) : (
                     <VolumeX className="w-4 h-4" />
+                  )}
+                  {soundEnabled && !paused && hasRunningEquipment && (
+                    <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-400" />
                   )}
                 </button>
 
@@ -244,7 +251,7 @@ export default function TopNavigation() {
                 type="button"
                 onClick={() => hasRunningEquipment && setEstopModalOpen(true)}
                 disabled={!hasRunningEquipment}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
                   hasRunningEquipment
                     ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300'
                     : 'bg-slate-900 border-slate-800 text-slate-600 cursor-not-allowed'
@@ -255,7 +262,7 @@ export default function TopNavigation() {
                     : 'No machinery running'
                 }
               >
-                <Power className="w-3.5 h-3.5" />
+                <Power className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden sm:inline">E-Stop</span>
                 {hasRunningEquipment && (
                   <span className="font-mono text-[11px] tabular-nums text-rose-200">
@@ -265,7 +272,7 @@ export default function TopNavigation() {
               </button>
 
               {/* UTC / Sim Clock */}
-              <div className="hidden xl:block font-mono text-xs tabular-nums text-slate-400 pl-1">
+              <div className="hidden 2xl:block font-mono text-xs tabular-nums text-slate-400 pl-1 whitespace-nowrap shrink-0">
                 {clock}
               </div>
 
@@ -302,11 +309,6 @@ export default function TopNavigation() {
                       <Icon className="w-4 h-4" />
                       <span>{link.label}</span>
                     </span>
-                    {link.badge !== undefined && link.badge > 0 && (
-                      <span className="px-2 py-0.5 rounded-full text-xs font-mono bg-rose-500/20 text-rose-400">
-                        {link.badge}
-                      </span>
-                    )}
                   </Link>
                 );
               })}
@@ -377,6 +379,15 @@ export default function TopNavigation() {
           )}
         </div>
       </nav>
+
+      {/* Viewport-Fixed Blocked Action Toast (outside backdrop-blur nav) */}
+      <BlockedActionToast
+        alertsOpen={alertsOpen}
+        onOpenDetails={() => {
+          if (guideVisible) toggleGuideVisible();
+          setAlertsOpen(true);
+        }}
+      />
 
       {/* Emergency Stop Confirmation Modal */}
       {estopModalOpen && (

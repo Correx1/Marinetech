@@ -1,7 +1,7 @@
 export interface EquipmentState {
   id: string;
   name: string;
-  type: 'pump' | 'generator' | 'engine' | 'compressor' | 'valve' | 'cooler';
+  type: 'pump' | 'generator' | 'engine' | 'compressor' | 'valve' | 'cooler' | 'purifier';
   status: 'running' | 'stopped' | 'starting' | 'stopping' | 'fault' | 'standby';
   runningHours: number;
   autoMode: boolean;
@@ -26,6 +26,7 @@ export interface SystemState {
   turningGear: EquipmentState;
   generators: EquipmentState[];
   fuelTransferPump: EquipmentState;
+  hfoPurifier: EquipmentState;
   ballastPump: EquipmentState;
   firePump: EquipmentState;
 }

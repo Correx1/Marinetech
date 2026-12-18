@@ -28,28 +28,24 @@ export default function EngineOrderTelegraph() {
   const isEngineRunning = systemState.mainEngine.status === 'running';
 
   return (
-    <div className="bg-[#0d1729] border border-slate-800 rounded-xl p-4 space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <Compass className="w-4 h-4 text-sky-400" />
-          <div>
-            <h3 className="text-sm font-medium text-slate-100">Engine Order Telegraph</h3>
-            <p className="text-xs text-slate-400">
-              {isEngineRunning
-                ? 'Command target propulsion RPM'
-                : 'Start Main Engine to execute ahead orders'}
-            </p>
-          </div>
+    <div className="bg-[#0d1729] border border-slate-800 rounded-xl p-3 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Compass className="w-4 h-4 text-sky-400 shrink-0" />
+          <h3 className="text-xs sm:text-sm font-medium text-slate-100">Engine Order Telegraph</h3>
+          <span className="text-[11px] text-slate-400 hidden sm:inline">
+            &middot; {isEngineRunning ? 'Command target propulsion RPM' : 'Start Main Engine to execute ahead orders'}
+          </span>
         </div>
 
         <div className="flex items-center gap-2 text-xs">
-          <div className="bg-[#091120] border border-slate-800 rounded-lg px-3 py-1.5">
+          <div className="bg-[#091120] border border-slate-800 rounded-lg px-2.5 py-1">
             <span className="text-slate-400 mr-1.5">Ordered</span>
             <span className="font-mono font-medium text-sky-400 tabular-nums">
               {targetRpm.toFixed(0)} RPM
             </span>
           </div>
-          <div className="bg-[#091120] border border-slate-800 rounded-lg px-3 py-1.5">
+          <div className="bg-[#091120] border border-slate-800 rounded-lg px-2.5 py-1">
             <span className="text-slate-400 mr-1.5">Actual</span>
             <span className="font-mono font-medium text-emerald-400 tabular-nums">
               {actualRpm.toFixed(1)} RPM

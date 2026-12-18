@@ -1,10 +1,13 @@
 import { SystemState } from '@/types/equipment';
 import {
   ActiveFaults,
+  EnvironmentalConditions,
   FaultId,
+  FuelSystemState,
   ScenarioId,
   SimulationState,
   TelegraphOrder,
+  TimedOperationsState,
 } from '@/types/simulation';
 import { AlarmData, VesselData } from '@/types/vessel';
 
@@ -24,38 +27,100 @@ export const AUXILIARY_EQUIPMENT_IDS: readonly string[] = [
   'fuel-oil-pump',
   'starting-air-compressor',
   'fuel-transfer-pump',
+  'hfo-purifier',
   'ballast-pump',
   'fire-pump',
 ];
 
 export const FAULT_METADATA: {
   id: FaultId;
+  category: 'main-engine' | 'auxiliary';
   label: string;
   description: string;
   severity: 'warning' | 'critical';
 }[] = [
   {
-    id: 'lube-oil-pump-trip',
-    label: 'Main Lube Oil Pump Trip',
-    description: 'Trips main lube oil pump; tests standby auto-start or bearing protection auto-trip',
-    severity: 'critical',
-  },
-  {
     id: 'cyl-3-injector-fault',
+    category: 'main-engine',
     label: 'Cylinder #3 Injector Fault',
     description: 'Causes severe overheating on Cylinder #3 leading to engine Auto-Slowdown',
     severity: 'warning',
   },
   {
+    id: 'exhaust-valve-leak',
+    category: 'main-engine',
+    label: 'Cyl #5 Exhaust Valve Blow-By',
+    description: 'Valve burn-through spikes Cyl #5 (+120°C) & Exhaust temp, triggering Auto-Slowdown',
+    severity: 'warning',
+  },
+  {
+    id: 'main-bearing-overheat',
+    category: 'main-engine',
+    label: 'Main Bearing Overheat (OMD)',
+    description: 'Triggers Crankcase Oil Mist high alarm, bearing squeal, and Auto-Slowdown',
+    severity: 'critical',
+  },
+  {
+    id: 'fuel-rack-sticking',
+    category: 'main-engine',
+    label: 'Governor / Fuel Rack Hunting',
+    description: 'Sticking fuel rack causes erratic RPM and exhaust thermal oscillations',
+    severity: 'warning',
+  },
+  {
+    id: 'scavenge-air-fire',
+    category: 'main-engine',
+    label: 'Scavenge Air Box Fire',
+    description: 'Ignites scavenge receiver oil residue (>140°C); slow ME <45 RPM and fire Scavenge CO₂',
+    severity: 'critical',
+  },
+  {
+    id: 'turbocharger-surge',
+    category: 'main-engine',
+    label: 'Turbocharger Surging',
+    description: 'Causes violent boost & RPM oscillations above 48% load; reduce RPM to stabilize',
+    severity: 'warning',
+  },
+  {
+    id: 'lube-oil-pump-trip',
+    category: 'auxiliary',
+    label: 'Main Lube Oil Pump Trip',
+    description: 'Trips main lube oil pump; tests standby auto-start or bearing protection auto-trip',
+    severity: 'critical',
+  },
+  {
     id: 'ht-cooler-fouling',
+    category: 'auxiliary',
     label: 'HT Cooler Fouling',
     description: 'Degrades cooling heat transfer, raising HT jacket water & cylinder temperatures',
     severity: 'warning',
   },
   {
+    id: 'lt-cooling-trip',
+    category: 'auxiliary',
+    label: 'LT / Sea Water Pump Trip',
+    description: 'Trips LT cooling pump, causing HT cooling & scavenge temperatures to climb to overheat',
+    severity: 'critical',
+  },
+  {
+    id: 'starting-air-leak',
+    category: 'auxiliary',
+    label: 'Starting Air Receiver Leak',
+    description: 'Continuously bleeds starting air pressure; monitor compressor auto-recharge',
+    severity: 'warning',
+  },
+  {
     id: 'generator-blackout',
+    category: 'auxiliary',
     label: 'Main Switchboard Blackout',
     description: 'Trips all running generators causing total bus power loss and auxiliary trip',
+    severity: 'critical',
+  },
+  {
+    id: 'purifier-bowl-trip',
+    category: 'auxiliary',
+    label: 'HFO Purifier Bowl Vibration Trip',
+    description: 'Trips centrifugal HFO separator due to sludge bowl imbalance; service tank stops filling',
     severity: 'critical',
   },
 ];
@@ -89,6 +154,48 @@ export function createDefaultFaults(): ActiveFaults {
     'cyl-3-injector-fault': false,
     'ht-cooler-fouling': false,
     'generator-blackout': false,
+    'scavenge-air-fire': false,
+    'turbocharger-surge': false,
+    'starting-air-leak': false,
+    'lt-cooling-trip': false,
+    'exhaust-valve-leak': false,
+    'main-bearing-overheat': false,
+    'fuel-rack-sticking': false,
+    'purifier-bowl-trip': false,
+  };
+}
+
+export function createDefaultFuelSystem(scenario: ScenarioId = 'cold-ship'): FuelSystemState {
+  const isWarm = scenario === 'sea-passage' || scenario === 'port-standby';
+  return {
+    bunkerTankPct: 78,
+    settlingTankPct: 64,
+    serviceTankPct: scenario === 'sea-passage' ? 74 : scenario === 'port-standby' ? 70 : 58,
+    sludgeTankPct: 18,
+    settlingTempC: isWarm ? 64 : 28,
+    purifierHeaterTempC: isWarm ? 98 : 30,
+    serviceTempC: isWarm ? 85 : 28,
+    viscometerCst: 12.6,
+    purifierHeaterActive: true,
+    desludgeRemainingSec: 0,
+    desludgeCooldownSec: 45,
+  };
+}
+
+export function createDefaultConditions(): EnvironmentalConditions {
+  return {
+    seaWaterTemp: 22,
+    seaState: 'calm',
+    fuelGrade: 'MGO',
+  };
+}
+
+export function createDefaultOperations(): TimedOperationsState {
+  return {
+    blowThroughRemainingSec: 0,
+    blowThroughCompleted: false,
+    jacketPreheatActive: false,
+    scavengeCo2RemainingSec: 0,
   };
 }
 
@@ -231,6 +338,19 @@ export function createColdShipSystemState(): SystemState {
       flow: 0,
       powerDrawKW: 25,
     },
+    hfoPurifier: {
+      id: 'hfo-purifier',
+      name: 'HFO Purifier (Separator)',
+      type: 'purifier',
+      status: 'stopped',
+      runningHours: 9840.4,
+      autoMode: true,
+      localControl: false,
+      speed: 0,
+      temperature: 28,
+      flow: 0,
+      powerDrawKW: 22,
+    },
     ballastPump: {
       id: 'ballast-pump',
       name: 'Ballast Pump',
@@ -310,8 +430,11 @@ function buildColdVesselData(now: number, systemState: SystemState): VesselData 
   };
 }
 
-export function createInitialSimulationState(scenario: ScenarioId = 'cold-ship'): SimulationState {
-  const now = Date.now();
+export function createInitialSimulationState(
+  scenario: ScenarioId = 'cold-ship',
+  nowOverride?: number
+): SimulationState {
+  const now = nowOverride ?? Date.now();
   const systemState = createColdShipSystemState();
 
   if (scenario === 'cold-ship') {
@@ -323,6 +446,10 @@ export function createInitialSimulationState(scenario: ScenarioId = 'cold-ship')
       operatingMode: 'normal',
       overrides: {},
       activeFaults: createDefaultFaults(),
+      conditions: createDefaultConditions(),
+      operations: createDefaultOperations(),
+      fuelSystem: createDefaultFuelSystem('cold-ship'),
+      activeDrill: null,
       telegraphOrder: 'STOP',
       targetRpm: 0,
       simSpeed: 1,
@@ -331,7 +458,7 @@ export function createInitialSimulationState(scenario: ScenarioId = 'cold-ship')
       alarmHistory: [],
       eventLog: [
         {
-          id: `evt-init-${now}`,
+          id: `evt-init-cold-ship-${now}`,
           timestamp: now,
           level: 'info',
           system: 'System',
@@ -383,6 +510,10 @@ export function createInitialSimulationState(scenario: ScenarioId = 'cold-ship')
       operatingMode: 'normal',
       overrides: {},
       activeFaults: createDefaultFaults(),
+      conditions: createDefaultConditions(),
+      operations: createDefaultOperations(),
+      fuelSystem: createDefaultFuelSystem('port-standby'),
+      activeDrill: null,
       telegraphOrder: 'STOP',
       targetRpm: 0,
       simSpeed: 1,
@@ -391,7 +522,7 @@ export function createInitialSimulationState(scenario: ScenarioId = 'cold-ship')
       alarmHistory: [],
       eventLog: [
         {
-          id: `evt-init-${now}`,
+          id: `evt-init-port-standby-${now}`,
           timestamp: now,
           level: 'success',
           system: 'Main Engine',
@@ -431,6 +562,10 @@ export function createInitialSimulationState(scenario: ScenarioId = 'cold-ship')
     systemState.fuelOilPump.pressure = 6.5;
     systemState.fuelOilPump.flow = 120;
     systemState.startingAirCompressor.pressure = 29;
+    systemState.hfoPurifier.status = 'running';
+    systemState.hfoPurifier.speed = 7200;
+    systemState.hfoPurifier.flow = 4.2;
+    systemState.hfoPurifier.temperature = 98;
     systemState.mainEngine.status = 'running';
     systemState.mainEngine.speed = 85;
     systemState.mainEngine.load = 66.9;
@@ -485,6 +620,10 @@ export function createInitialSimulationState(scenario: ScenarioId = 'cold-ship')
       operatingMode: 'normal',
       overrides: {},
       activeFaults: createDefaultFaults(),
+      conditions: createDefaultConditions(),
+      operations: createDefaultOperations(),
+      fuelSystem: createDefaultFuelSystem('sea-passage'),
+      activeDrill: null,
       telegraphOrder: 'FULL',
       targetRpm: 85,
       simSpeed: 1,
@@ -493,7 +632,7 @@ export function createInitialSimulationState(scenario: ScenarioId = 'cold-ship')
       alarmHistory: [],
       eventLog: [
         {
-          id: `evt-init-${now}`,
+          id: `evt-init-sea-passage-${now}`,
           timestamp: now,
           level: 'success',
           system: 'Main Engine',
@@ -531,6 +670,10 @@ export function createInitialSimulationState(scenario: ScenarioId = 'cold-ship')
     operatingMode: 'normal',
     overrides: {},
     activeFaults: createDefaultFaults(),
+    conditions: createDefaultConditions(),
+    operations: createDefaultOperations(),
+    fuelSystem: createDefaultFuelSystem('emergency-blackout'),
+    activeDrill: null,
     telegraphOrder: 'STOP',
     targetRpm: 0,
     simSpeed: 1,
@@ -539,7 +682,7 @@ export function createInitialSimulationState(scenario: ScenarioId = 'cold-ship')
     alarmHistory: [blackoutAlarm],
     eventLog: [
       {
-        id: `evt-init-${now}`,
+        id: `evt-init-emergency-blackout-${now}`,
         timestamp: now,
         level: 'critical',
         system: 'Electrical Bus',
