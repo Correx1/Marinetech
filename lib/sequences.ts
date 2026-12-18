@@ -1,4 +1,5 @@
-import { OperationalSequence, SequenceStep } from '@/types/equipment';
+import { OperationalSequence, SystemState } from '@/types/equipment';
+import { VesselData } from '@/types/vessel';
 
 export const MAIN_ENGINE_STARTUP_SEQUENCE: OperationalSequence = {
   id: 'main-engine-startup',
@@ -298,3 +299,125 @@ export const ALL_SEQUENCES = [
   MAIN_ENGINE_SHUTDOWN_SEQUENCE,
   EMERGENCY_BLACKOUT_RECOVERY,
 ];
+
+/**
+ * Evaluates live plant telemetry for a training step.
+ * Returns true/false for telemetry-verifiable steps, or null for manual check/log steps.
+ */
+export function verifyStepCondition(
+  sequenceId: string,
+  stepId: number,
+  systemState: SystemState,
+  vesselData: VesselData
+): boolean | null {
+  const hasGen = systemState.generators.some(g => g.status === 'running');
+  const lubePressure = vesselData.lubeOil.pressure;
+  const htRunning = systemState.htCoolingPump.status === 'running';
+  const ltRunning = systemState.ltCoolingPump.status === 'running';
+  const airPressure = systemState.startingAirCompressor.pressure || 0;
+  const turningDisengaged = systemState.turningGear.status !== 'running';
+  const fuelRunning = systemState.fuelOilPump.status === 'running';
+  const fuelPressure = systemState.fuelOilPump.pressure || 0;
+  const meRunning = systemState.mainEngine.status === 'running';
+  const rpm = vesselData.mainEngine.rpm;
+
+  if (sequenceId === 'main-engine-startup') {
+    switch (stepId) {
+      case 1:
+        return hasGen; // Verify generator online for power
+      case 2:
+        return (
+          (systemState.lubeOilPump.status === 'running' ||
+            systemState.lubeOilStandbyPump.status === 'running') &&
+          lubePressure >= 2.5
+        );
+      case 3:
+        return htRunning && ltRunning;
+      case 4:
+        return airPressure >= 25;
+      case 5:
+        return turningDisengaged;
+      case 6:
+        return fuelRunning && fuelPressure >= 4.0;
+      case 7:
+        return meRunning;
+      case 8:
+        return meRunning && rpm >= 40;
+      case 9:
+        return (
+          meRunning &&
+          lubePressure >= 2.5 &&
+          vesselData.cooling.htOutletTemp <= 88 &&
+          vesselData.alarms.filter(a => a.severity === 'critical').length === 0
+        );
+      case 10:
+        return meRunning && rpm >= 60;
+      default:
+        return null;
+    }
+  }
+
+  if (sequenceId === 'main-engine-shutdown') {
+    switch (stepId) {
+      case 1:
+        return !meRunning || rpm <= 55;
+      case 2:
+        return !meRunning || rpm <= 55;
+      case 3:
+        return systemState.mainEngine.status === 'stopped';
+      case 4:
+        return systemState.mainEngine.status === 'stopped' && htRunning && ltRunning;
+      case 5:
+        return (
+          systemState.mainEngine.status === 'stopped' &&
+          (systemState.lubeOilPump.status === 'running' ||
+            systemState.lubeOilStandbyPump.status === 'running')
+        );
+      case 6:
+        return (
+          systemState.mainEngine.status === 'stopped' &&
+          !fuelRunning &&
+          !htRunning &&
+          !ltRunning &&
+          systemState.lubeOilPump.status !== 'running'
+        );
+      case 7:
+        return systemState.mainEngine.status === 'stopped';
+      case 8:
+        return null;
+      default:
+        return null;
+    }
+  }
+
+  if (sequenceId === 'emergency-blackout-recovery') {
+    switch (stepId) {
+      case 1:
+        return null;
+      case 2:
+        return null;
+      case 3:
+        return systemState.generators[0]?.status === 'running';
+      case 4:
+        return hasGen;
+      case 5:
+        return (
+          hasGen &&
+          htRunning &&
+          ltRunning &&
+          (systemState.lubeOilPump.status === 'running' ||
+            systemState.lubeOilStandbyPump.status === 'running')
+        );
+      case 6:
+        return systemState.generators.filter(g => g.status === 'running').length >= 2;
+      case 7:
+        return meRunning;
+      case 8:
+        return null;
+      default:
+        return null;
+    }
+  }
+
+  return null;
+}

@@ -4,6 +4,7 @@ import "./globals.css";
 import { GlobalSystemProvider } from "@/context/GlobalSystemContext";
 import { Toaster } from "react-hot-toast";
 import TopNavigation from "@/components/layout/TopNavigation";
+import ScenarioQuickGuide from "@/components/training/ScenarioQuickGuide";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -32,6 +33,7 @@ export default function RootLayout({
       >
         <GlobalSystemProvider>
           <TopNavigation />
+          <ScenarioQuickGuide />
           {children}
           <Toaster
             position="top-right"

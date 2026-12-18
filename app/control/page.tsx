@@ -1,324 +1,437 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useGlobalSystem } from '@/context/GlobalSystemContext';
-import { useRealtimeData } from '@/hooks/useRealtimeData';
-import { OperationalSequence } from '@/types/equipment';
-import { MAIN_ENGINE_STARTUP_SEQUENCE } from '@/lib/sequences';
+import { Interlock, OperationalSequence } from '@/types/equipment';
+import { ALL_SEQUENCES } from '@/lib/sequences';
 import EquipmentControl from '@/components/controls/EquipmentControl';
+import EngineOrderTelegraph from '@/components/controls/EngineOrderTelegraph';
 import MainEngineMimic from '@/components/mimic/MainEngineMimic';
 import SequenceGuide from '@/components/training/SequenceGuide';
-import { Activity, Gauge, BookOpen, AlertTriangle, PlayCircle } from 'lucide-react';
+import SafetyDisclaimer from '@/components/SafetyDisclaimer';
+import {
+  Activity,
+  Gauge,
+  BookOpen,
+  AlertTriangle,
+  CheckCircle2,
+  XCircle,
+  ScrollText,
+} from 'lucide-react';
 import { format } from 'date-fns';
 
 export default function ControlPanel() {
-  const { systemState, vesselData, startEquipment, stopEquipment } = useGlobalSystem();
-  const { data, connected } = useRealtimeData();
+  const {
+    systemState,
+    vesselData,
+    interlocks,
+    eventLog,
+    startEquipment,
+    stopEquipment,
+    toggleAutoMode,
+    toggleLocalControl,
+    resetEquipmentFault,
+  } = useGlobalSystem();
+
   const [activeSequence, setActiveSequence] = useState<OperationalSequence | null>(null);
-  const [interlockWarnings, setInterlockWarnings] = useState<any[]>([]);
+  const [interlockWarnings, setInterlockWarnings] = useState<Interlock[]>([]);
   const [showMimic, setShowMimic] = useState(true);
 
-  const displayData = data || vesselData;
-
-  // Custom start handler to capture interlocks
-  const handleStartEquipment = async (equipmentId: string) => {
-    try {
-      // Use ACTUAL equipment state pressure, not vessel data!
-      const actualLubeOilPressure = systemState.lubeOilPump.pressure || 0;
-      const actualStartingAirPressure = systemState.startingAirCompressor.pressure || 0;
-
-      const response = await fetch('/api/equipment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'start',
-          equipmentId,
-          lubeOilPressure: actualLubeOilPressure,
-          startingAirPressure: actualStartingAirPressure,
-        }),
-      });
-      const result = await response.json();
-
-      if (result.success) {
-        // Use global context notification
-        await startEquipment(equipmentId);
-      } else {
-        // Capture interlocks for display
-        if (result.interlocks) {
-          setInterlockWarnings(result.interlocks);
-        }
-        // Still show toast
-        await startEquipment(equipmentId);
+  const handleStartEquipment = useCallback(
+    async (equipmentId: string) => {
+      const result = await startEquipment(equipmentId);
+      if (!result.success && result.interlocks) {
+        setInterlockWarnings(result.interlocks);
+      } else if (result.success) {
+        setInterlockWarnings([]);
       }
-    } catch (error) {
-      console.error('Failed to start equipment:', error);
-    }
-  };
+    },
+    [startEquipment]
+  );
 
-  const handleStopEquipment = async (equipmentId: string) => {
-    setInterlockWarnings([]); // Clear warnings when stopping
-    await stopEquipment(equipmentId);
-  };
+  const handleStopEquipment = useCallback(
+    async (equipmentId: string) => {
+      setInterlockWarnings([]);
+      await stopEquipment(equipmentId);
+    },
+    [stopEquipment]
+  );
 
-  const handleStartSequence = () => {
-    const sequence = { ...MAIN_ENGINE_STARTUP_SEQUENCE, active: true };
-    setActiveSequence(sequence);
-  };
+  const handleMimicEquipmentClick = useCallback(
+    (equipmentId: string) => {
+      const lookup: Record<string, string> = {
+        'main-engine': systemState.mainEngine.status,
+        'lube-oil-pump': systemState.lubeOilPump.status,
+        'lube-oil-standby-pump': systemState.lubeOilStandbyPump.status,
+        'ht-cooling-pump': systemState.htCoolingPump.status,
+        'lt-cooling-pump': systemState.ltCoolingPump.status,
+        'fuel-oil-pump': systemState.fuelOilPump.status,
+        'starting-air-compressor': systemState.startingAirCompressor.status,
+        'turning-gear': systemState.turningGear.status,
+      };
+      const status = lookup[equipmentId] || 'stopped';
+      if (status === 'running' || status === 'starting') {
+        void handleStopEquipment(equipmentId);
+      } else {
+        void handleStartEquipment(equipmentId);
+      }
+    },
+    [systemState, handleStartEquipment, handleStopEquipment]
+  );
 
-  const handleStepComplete = (stepId: number) => {
-    if (!activeSequence) return;
+  const launchSequence = useCallback((sequenceId: string) => {
+    const template = ALL_SEQUENCES.find(s => s.id === sequenceId) || ALL_SEQUENCES[0];
+    setActiveSequence({
+      ...template,
+      steps: template.steps.map(step => ({ ...step, completed: false })),
+      currentStep: 0,
+      completed: false,
+      active: true,
+    });
+  }, []);
 
-    const updatedSteps = activeSequence.steps.map(step =>
-      step.id === stepId ? { ...step, completed: true } : step
-    );
+  const handleStepComplete = useCallback((stepId: number) => {
+    setActiveSequence(prev => {
+      if (!prev) return null;
+      const updatedSteps = prev.steps.map(step =>
+        step.id === stepId ? { ...step, completed: true } : step
+      );
+      const currentStepIndex = prev.steps.findIndex(s => s.id === stepId);
+      const nextStep = currentStepIndex + 1;
+      return {
+        ...prev,
+        steps: updatedSteps,
+        currentStep: nextStep < prev.steps.length ? nextStep : prev.steps.length - 1,
+        completed: nextStep >= prev.steps.length,
+      };
+    });
+  }, []);
 
-    const currentStepIndex = activeSequence.steps.findIndex(s => s.id === stepId);
-    const nextStep = currentStepIndex + 1;
-
-    const updatedSequence = {
-      ...activeSequence,
-      steps: updatedSteps,
-      currentStep: nextStep < activeSequence.steps.length ? nextStep : activeSequence.steps.length - 1,
-      completed: nextStep >= activeSequence.steps.length,
-    };
-
-    setActiveSequence(updatedSequence);
-  };
-
-  const handleCloseSequence = () => {
+  const handleCloseSequence = useCallback(() => {
     setActiveSequence(null);
-  };
-
-  if (!displayData) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#0a1628]">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-16 w-16 border-b-2 border-cyan-500 mx-auto mb-4"></div>
-          <p className="text-gray-400">Connecting to vessel systems...</p>
-        </div>
-      </div>
-    );
-  }
-
-  const criticalAlarms = displayData.alarms.filter(a => a.severity === 'critical' && !a.acknowledged);
+  }, []);
 
   return (
-    <div className="min-h-screen bg-[#0a1628] text-gray-100">
-      {/* Header */}
-      <header className="bg-[#0f1f3a] border-b border-[#1e3a5f] px-6 py-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold text-cyan-400">MV MARINETECH - ENGINE CONTROL SYSTEM</h1>
-            <p className="text-sm text-gray-400">CORR-Style Marine Simulator & Training Platform</p>
+    <div className="min-h-screen bg-[#070d18] text-slate-100">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* Top Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <h1 className="text-xl font-semibold tracking-tight text-slate-100">
+              Engine Control Room
+            </h1>
+            <div className="flex bg-[#0d1729] p-1 rounded-lg border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowMimic(true)}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                  showMimic
+                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5" />
+                <span>Interactive Mimic</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMimic(false)}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                  !showMimic
+                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <Gauge className="w-3.5 h-3.5" />
+                <span>Equipment Controls</span>
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-6">
-            <div className="text-right">
-              <div className="text-sm text-gray-400">System Time</div>
-              <div className="font-mono">{format(new Date(), 'HH:mm:ss')}</div>
-            </div>
-            <div className="flex items-center gap-2">
-              <div className={`w-2 h-2 rounded-full ${connected ? 'bg-green-500' : 'bg-red-500'} ${connected ? 'pulse-glow' : ''}`}></div>
-              <span className="text-sm">{connected ? 'Connected' : 'Disconnected'}</span>
-            </div>
-            {criticalAlarms.length > 0 && (
-              <div className="flex items-center gap-2 bg-red-500/20 border border-red-500 px-3 py-1 rounded pulse-glow">
-                <AlertTriangle className="w-4 h-4 text-red-500" />
-                <span className="text-red-500 font-bold">{criticalAlarms.length} CRITICAL</span>
-              </div>
-            )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-slate-400 flex items-center gap-1.5 mr-1">
+              <BookOpen className="w-3.5 h-3.5 text-sky-400" />
+              <span>Copilot:</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => launchSequence('main-engine-startup')}
+              className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium rounded-lg transition-colors"
+            >
+              Startup
+            </button>
+            <button
+              type="button"
+              onClick={() => launchSequence('main-engine-shutdown')}
+              className="px-3 py-1.5 bg-[#0d1729] hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-medium rounded-lg transition-colors"
+            >
+              Shutdown
+            </button>
+            <button
+              type="button"
+              onClick={() => launchSequence('emergency-blackout-recovery')}
+              className="px-3 py-1.5 bg-[#0d1729] hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-medium rounded-lg transition-colors"
+            >
+              Blackout Drill
+            </button>
           </div>
         </div>
-      </header>
 
-      {/* Navigation Tabs */}
-      <div className="bg-[#0f1f3a] border-b border-[#1e3a5f] px-6">
-        <div className="flex gap-4">
-          <button
-            onClick={() => setShowMimic(true)}
-            className={`px-4 py-3 font-semibold transition-colors ${
-              showMimic
-                ? 'text-cyan-400 border-b-2 border-cyan-400'
-                : 'text-gray-400 hover:text-white'
-            }`}
-          >
-            <Activity className="w-4 h-4 inline mr-2" />
-            System Mimic
-          </button>
-          <button
-            onClick={() => setShowMimic(false)}
-            className={`px-4 py-3 font-semibold transition-colors ${
-              !showMimic
-                ? 'text-cyan-400 border-b-2 border-cyan-400'
-                : 'text-gray-400 hover:text-white'
-            }`}
-          >
-            <Gauge className="w-4 h-4 inline mr-2" />
-            Equipment Controls
-          </button>
-        </div>
-      </div>
-
-      <div className="p-6">
-        {/* Interlock Warnings */}
+        {/* Interlock Failure Banner */}
         {interlockWarnings.length > 0 && (
-          <div className="mb-6 bg-red-500/10 border-2 border-red-500 rounded-lg p-4">
-            <div className="flex items-center gap-2 mb-3">
-              <AlertTriangle className="w-6 h-6 text-red-500" />
-              <h3 className="text-lg font-bold text-red-500">SAFETY INTERLOCKS ACTIVE</h3>
+          <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl p-4">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400" />
+                <h3 className="text-sm font-medium text-rose-300">
+                  Main Engine Start Blocked &mdash; Active Interlocks
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInterlockWarnings([])}
+                className="px-2.5 py-1 bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-xs font-medium rounded-md"
+              >
+                Dismiss
+              </button>
             </div>
-            <div className="space-y-2">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
               {interlockWarnings.map((interlock, index) => (
-                <div key={index} className="bg-red-500/20 rounded p-3">
-                  <div className="font-semibold text-red-400">{interlock.condition}</div>
-                  <div className="text-sm text-gray-300">{interlock.reason}</div>
+                <div
+                  key={index}
+                  className="bg-[#091120] border border-rose-500/25 rounded-lg p-2.5 text-xs"
+                >
+                  <div className="font-medium text-rose-300">{interlock.condition}</div>
+                  <div className="text-slate-400 mt-0.5">{interlock.reason}</div>
                 </div>
               ))}
             </div>
-            <button
-              onClick={() => setInterlockWarnings([])}
-              className="mt-3 px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded transition-colors"
-            >
-              Acknowledge
-            </button>
           </div>
         )}
 
-        {/* Training Mode Button */}
-        <div className="mb-6 bg-blue-500/10 border border-blue-500/30 rounded-lg p-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <BookOpen className="w-6 h-6 text-blue-400" />
-              <div>
-                <h3 className="font-bold text-blue-400">Training Mode</h3>
-                <p className="text-sm text-gray-400">Learn proper startup procedures with step-by-step guidance</p>
-              </div>
-            </div>
-            <button
-              onClick={handleStartSequence}
-              className="flex items-center gap-2 px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition-colors"
+        {/* Pre-Start Interlocks Strip */}
+        <section className="bg-[#0d1729] border border-slate-800 rounded-xl p-4">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Main Engine Pre-Start Interlocks
+            </h2>
+            <span
+              className={`text-[11px] font-medium px-2.5 py-0.5 rounded-md border ${
+                interlocks.some(i => i.active)
+                  ? 'bg-rose-500/10 text-rose-400 border-rose-500/25'
+                  : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+              }`}
             >
-              <PlayCircle className="w-5 h-5" />
-              Start Main Engine Startup Tutorial
-            </button>
+              {interlocks.some(i => i.active)
+                ? `${interlocks.filter(i => i.active).length} Blocking`
+                : 'All Clear'}
+            </span>
           </div>
-        </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            {interlocks.map(interlock => (
+              <div
+                key={interlock.id}
+                className="p-2.5 rounded-lg bg-[#091120] border border-slate-800 text-xs"
+              >
+                <div className="flex items-center gap-1.5 font-medium text-slate-200 mb-1">
+                  {interlock.active ? (
+                    <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  )}
+                  <span className="truncate">{interlock.condition}</span>
+                </div>
+                <div className="text-[11px] text-slate-400 truncate">{interlock.reason}</div>
+              </div>
+            ))}
+          </div>
+        </section>
 
-        {/* Main Content */}
+        {/* Engine Order Telegraph */}
+        <EngineOrderTelegraph />
+
+        {/* Main Workspace */}
         {showMimic ? (
           <MainEngineMimic
             systemState={systemState}
-            lubeOilPressure={displayData.lubeOil.pressure}
-            coolingWaterTemp={displayData.cooling.htOutletTemp}
-            fuelPressure={6.5}
+            lubeOilPressure={vesselData.lubeOil.pressure}
+            coolingWaterTemp={vesselData.cooling.htOutletTemp}
+            fuelPressure={systemState.fuelOilPump.pressure || 0}
+            onEquipmentClick={handleMimicEquipmentClick}
           />
         ) : (
           <div className="space-y-6">
-            {/* Main Engine Section */}
-            <section>
-              <h2 className="text-xl font-bold mb-4 flex items-center gap-2">
-                <Activity className="w-6 h-6 text-cyan-400" />
-                Main Engine System
+            <section className="space-y-3">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Main Engine &amp; Essential Support
               </h2>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <EquipmentControl
                   equipment={systemState.mainEngine}
                   onStart={() => handleStartEquipment('main-engine')}
                   onStop={() => handleStopEquipment('main-engine')}
+                  onToggleAuto={() => toggleAutoMode('main-engine')}
+                  onToggleLocal={() => toggleLocalControl('main-engine')}
+                  onResetFault={() => resetEquipmentFault('main-engine')}
                 />
                 <EquipmentControl
                   equipment={systemState.lubeOilPump}
                   onStart={() => handleStartEquipment('lube-oil-pump')}
                   onStop={() => handleStopEquipment('lube-oil-pump')}
+                  onToggleAuto={() => toggleAutoMode('lube-oil-pump')}
+                  onToggleLocal={() => toggleLocalControl('lube-oil-pump')}
+                  onResetFault={() => resetEquipmentFault('lube-oil-pump')}
+                />
+                <EquipmentControl
+                  equipment={systemState.lubeOilStandbyPump}
+                  onStart={() => handleStartEquipment('lube-oil-standby-pump')}
+                  onStop={() => handleStopEquipment('lube-oil-standby-pump')}
+                  onToggleAuto={() => toggleAutoMode('lube-oil-standby-pump')}
+                  onToggleLocal={() => toggleLocalControl('lube-oil-standby-pump')}
+                  onResetFault={() => resetEquipmentFault('lube-oil-standby-pump')}
                 />
                 <EquipmentControl
                   equipment={systemState.htCoolingPump}
                   onStart={() => handleStartEquipment('ht-cooling-pump')}
                   onStop={() => handleStopEquipment('ht-cooling-pump')}
+                  onToggleAuto={() => toggleAutoMode('ht-cooling-pump')}
+                  onToggleLocal={() => toggleLocalControl('ht-cooling-pump')}
+                  onResetFault={() => resetEquipmentFault('ht-cooling-pump')}
                 />
                 <EquipmentControl
                   equipment={systemState.ltCoolingPump}
                   onStart={() => handleStartEquipment('lt-cooling-pump')}
                   onStop={() => handleStopEquipment('lt-cooling-pump')}
+                  onToggleAuto={() => toggleAutoMode('lt-cooling-pump')}
+                  onToggleLocal={() => toggleLocalControl('lt-cooling-pump')}
+                  onResetFault={() => resetEquipmentFault('lt-cooling-pump')}
                 />
                 <EquipmentControl
                   equipment={systemState.fuelOilPump}
                   onStart={() => handleStartEquipment('fuel-oil-pump')}
                   onStop={() => handleStopEquipment('fuel-oil-pump')}
+                  onToggleAuto={() => toggleAutoMode('fuel-oil-pump')}
+                  onToggleLocal={() => toggleLocalControl('fuel-oil-pump')}
+                  onResetFault={() => resetEquipmentFault('fuel-oil-pump')}
                 />
                 <EquipmentControl
                   equipment={systemState.startingAirCompressor}
                   onStart={() => handleStartEquipment('starting-air-compressor')}
                   onStop={() => handleStopEquipment('starting-air-compressor')}
+                  onToggleAuto={() => toggleAutoMode('starting-air-compressor')}
+                  onToggleLocal={() => toggleLocalControl('starting-air-compressor')}
+                  onResetFault={() => resetEquipmentFault('starting-air-compressor')}
+                />
+                <EquipmentControl
+                  equipment={systemState.turningGear}
+                  onStart={() => handleStartEquipment('turning-gear')}
+                  onStop={() => handleStopEquipment('turning-gear')}
+                  onToggleLocal={() => toggleLocalControl('turning-gear')}
+                  onResetFault={() => resetEquipmentFault('turning-gear')}
                 />
               </div>
             </section>
 
-            {/* Header */}
-      <div className="mb-6">
-        <h1 className="text-3xl font-bold mb-2">Engine Room Control Panel</h1>
-        <p className="text-gray-400">Monitor and control all vessel equipment</p>
-      </div>
-
-      {/* Safety Disclaimer */}
-      <div className="bg-amber-500/10 border-l-4 border-amber-500 p-4 mb-6">
-        <div className="flex items-start gap-3">
-          <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
-          <div>
-            <h3 className="font-bold text-amber-400 mb-1">⚠️ SIMULATOR LIMITATIONS - EDUCATIONAL USE ONLY</h3>
-            <p className="text-sm text-gray-300">
-              This is a <strong>simplified simulator</strong> for educational purposes. Real marine engines have additional 
-              safety systems, procedures, and considerations not represented here. <strong>Always refer to actual equipment 
-              manuals and follow company procedures on real vessels.</strong> Do not rely solely on simulator training.
-            </p>
-          </div>
-        </div>
-      </div>
-
-            {/* Generators */}
-            <section>
-              <h2 className="text-xl font-bold mb-4">Diesel Generators</h2>
+            <section className="space-y-3">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Diesel Generators
+              </h2>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {systemState.generators.map((gen) => (
+                {systemState.generators.map(gen => (
                   <EquipmentControl
                     key={gen.id}
                     equipment={gen}
                     onStart={() => handleStartEquipment(gen.id)}
                     onStop={() => handleStopEquipment(gen.id)}
+                    onToggleAuto={() => toggleAutoMode(gen.id)}
+                    onToggleLocal={() => toggleLocalControl(gen.id)}
+                    onResetFault={() => resetEquipmentFault(gen.id)}
                   />
                 ))}
               </div>
             </section>
 
-            {/* Auxiliary Pumps */}
-            <section>
-              <h2 className="text-xl font-bold mb-4">Auxiliary Pumps</h2>
+            <section className="space-y-3">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Auxiliary Service Pumps
+              </h2>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <EquipmentControl
                   equipment={systemState.fuelTransferPump}
                   onStart={() => handleStartEquipment('fuel-transfer-pump')}
                   onStop={() => handleStopEquipment('fuel-transfer-pump')}
+                  onToggleAuto={() => toggleAutoMode('fuel-transfer-pump')}
+                  onToggleLocal={() => toggleLocalControl('fuel-transfer-pump')}
+                  onResetFault={() => resetEquipmentFault('fuel-transfer-pump')}
                 />
                 <EquipmentControl
                   equipment={systemState.ballastPump}
                   onStart={() => handleStartEquipment('ballast-pump')}
                   onStop={() => handleStopEquipment('ballast-pump')}
+                  onToggleAuto={() => toggleAutoMode('ballast-pump')}
+                  onToggleLocal={() => toggleLocalControl('ballast-pump')}
+                  onResetFault={() => resetEquipmentFault('ballast-pump')}
                 />
                 <EquipmentControl
                   equipment={systemState.firePump}
                   onStart={() => handleStartEquipment('fire-pump')}
                   onStop={() => handleStopEquipment('fire-pump')}
+                  onToggleAuto={() => toggleAutoMode('fire-pump')}
+                  onToggleLocal={() => toggleLocalControl('fire-pump')}
+                  onResetFault={() => resetEquipmentFault('fire-pump')}
                 />
               </div>
             </section>
           </div>
         )}
+
+        {/* ECR Event Logbook */}
+        <section className="bg-[#0d1729] border border-slate-800 rounded-xl p-4">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-2">
+              <ScrollText className="w-4 h-4 text-sky-400" />
+              <span>ECR Event Logbook</span>
+            </h2>
+            <span className="text-xs font-mono text-slate-400 tabular-nums">
+              {eventLog.length} entries
+            </span>
+          </div>
+          <div className="max-h-48 overflow-y-auto space-y-1.5 text-xs">
+            {eventLog.slice(0, 15).map(entry => (
+              <div
+                key={entry.id}
+                className="flex items-start gap-2.5 px-3 py-2 rounded-lg bg-[#091120] border border-slate-800/80"
+              >
+                <span className="font-mono text-slate-500 shrink-0 tabular-nums">
+                  {format(new Date(entry.timestamp), 'HH:mm:ss')}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 uppercase ${
+                    entry.level === 'critical'
+                      ? 'bg-rose-500/15 text-rose-400'
+                      : entry.level === 'warning'
+                        ? 'bg-amber-500/15 text-amber-400'
+                        : entry.level === 'success'
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : 'bg-sky-500/15 text-sky-300'
+                  }`}
+                >
+                  {entry.system}
+                </span>
+                <span className="text-slate-300">{entry.message}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <SafetyDisclaimer />
       </div>
 
-      {/* Sequence Guide Overlay */}
       {activeSequence && activeSequence.active && (
         <SequenceGuide
           sequence={activeSequence}
           onStepComplete={handleStepComplete}
+          onSelectSequence={launchSequence}
           onClose={handleCloseSequence}
         />
       )}

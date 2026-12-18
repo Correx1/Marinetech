@@ -11,6 +11,8 @@ export interface EquipmentState {
   temperature?: number; // °C
   flow?: number; // m³/h or L/min
   load?: number; // percentage
+  transitionRemainingSec?: number; // deterministic starting/stopping countdown
+  powerDrawKW?: number; // electrical bus load when running
 }
 
 export interface SystemState {

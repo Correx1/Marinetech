@@ -1,73 +1,50 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
-import { VesselData, OperatingMode, ParameterOverride } from '@/types/vessel';
+import { useGlobalSystem } from '@/context/GlobalSystemContext';
 
 export function useRealtimeData() {
-  const [data, setData] = useState<VesselData | null>(null);
-  const [connected, setConnected] = useState(false);
+  const ctx = useGlobalSystem();
 
-  useEffect(() => {
-    const eventSource = new EventSource('/api/stream');
-
-    eventSource.onopen = () => {
-      setConnected(true);
-    };
-
-    eventSource.onmessage = (event) => {
-      try {
-        const vesselData: VesselData = JSON.parse(event.data);
-        setData(vesselData);
-      } catch (error) {
-        console.error('Failed to parse vessel data:', error);
-      }
-    };
-
-    eventSource.onerror = () => {
-      setConnected(false);
-      eventSource.close();
-    };
-
-    return () => {
-      eventSource.close();
-    };
-  }, []);
-
-  const setMode = useCallback(async (mode: OperatingMode) => {
-    try {
-      await fetch('/api/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode }),
-      });
-    } catch (error) {
-      console.error('Failed to set mode:', error);
-    }
-  }, []);
-
-  const setOverride = useCallback(async (override: ParameterOverride) => {
-    try {
-      await fetch('/api/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ override }),
-      });
-    } catch (error) {
-      console.error('Failed to set override:', error);
-    }
-  }, []);
-
-  const clearOverrides = useCallback(async () => {
-    try {
-      await fetch('/api/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clearOverrides: true }),
-      });
-    } catch (error) {
-      console.error('Failed to clear overrides:', error);
-    }
-  }, []);
-
-  return { data, connected, setMode, setOverride, clearOverrides };
+  return {
+    currentScenario: ctx.currentScenario,
+    data: ctx.vesselData,
+    systemState: ctx.systemState,
+    connected: ctx.connected,
+    paused: ctx.paused,
+    simSpeed: ctx.simSpeed,
+    operatingMode: ctx.operatingMode,
+    overrides: ctx.overrides,
+    history: ctx.history,
+    alarmHistory: ctx.alarmHistory,
+    eventLog: ctx.eventLog,
+    interlocks: ctx.interlocks,
+    activeFaults: ctx.activeFaults,
+    protectionStatus: ctx.protectionStatus,
+    protectionReason: ctx.protectionReason,
+    telegraphOrder: ctx.telegraphOrder,
+    targetRpm: ctx.targetRpm,
+    blackoutActive: ctx.blackoutActive,
+    hornSilenced: ctx.hornSilenced,
+    quickGuide: ctx.quickGuide,
+    guideVisible: ctx.guideVisible,
+    toggleGuideVisible: ctx.toggleGuideVisible,
+    lastBlockedTip: ctx.lastBlockedTip,
+    dismissBlockedTip: ctx.dismissBlockedTip,
+    setMode: ctx.setMode,
+    setOverride: ctx.setOverride,
+    clearOverrides: ctx.clearOverrides,
+    acknowledgeAlarm: ctx.acknowledgeAlarm,
+    acknowledgeAllAlarms: ctx.acknowledgeAllAlarms,
+    loadScenario: ctx.loadScenario,
+    setSimSpeed: ctx.setSimSpeed,
+    togglePaused: ctx.togglePaused,
+    injectFault: ctx.injectFault,
+    clearFault: ctx.clearFault,
+    clearAllFaults: ctx.clearAllFaults,
+    resetEquipmentFault: ctx.resetEquipmentFault,
+    setTelegraph: ctx.setTelegraph,
+    toggleAutoMode: ctx.toggleAutoMode,
+    toggleLocalControl: ctx.toggleLocalControl,
+    silenceHorn: ctx.silenceHorn,
+  };
 }

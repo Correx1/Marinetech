@@ -1,21 +1,17 @@
 'use client';
 
-import { AlertTriangle } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
 
 export default function SafetyDisclaimer() {
   return (
-    <div className="bg-amber-500/10 border-l-4 border-amber-500 p-4 mb-6">
-      <div className="flex items-start gap-3">
-        <AlertTriangle className="w-5 h-5 text-amber-500 flex-shrink-0 mt-0.5" />
-        <div>
-          <h3 className="font-bold text-amber-400 mb-1">⚠️ SIMULATOR LIMITATIONS - EDUCATIONAL USE ONLY</h3>
-          <p className="text-sm text-gray-300">
-            This is a <strong>simplified simulator</strong> for educational purposes. Real marine engines have additional 
-            safety systems, procedures, and considerations not represented here. <strong>Always refer to actual equipment 
-            manuals and follow company procedures on real vessels.</strong> Do not rely solely on simulator training for 
-            real-world operations.
-          </p>
-        </div>
+    <div className="bg-[#0d1729]/60 border border-slate-800 rounded-xl px-4 py-3">
+      <div className="flex items-start gap-2.5">
+        <AlertCircle className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+        <p className="text-xs text-slate-400 leading-relaxed">
+          <span className="font-medium text-slate-300">Educational Simulator Notice:</span>{' '}
+          Simplified training environment modeled after a MAN B&amp;W 6S50ME-C engine room. Always
+          follow official vessel manuals and company SMS procedures in real-world operations.
+        </p>
       </div>
     </div>
   );

@@ -2,115 +2,230 @@
 
 import { useGlobalSystem } from '@/context/GlobalSystemContext';
 import { useRealtimeData } from '@/hooks/useRealtimeData';
-import { Wind, Zap, Droplets } from 'lucide-react';
+import { Zap, Droplets, AlertTriangle } from 'lucide-react';
 import EquipmentControl from '@/components/controls/EquipmentControl';
 
 export default function AuxiliaryPage() {
-  const { systemState, startEquipment, stopEquipment } = useGlobalSystem();
+  const {
+    systemState,
+    blackoutActive,
+    startEquipment,
+    stopEquipment,
+    toggleAutoMode,
+    toggleLocalControl,
+    resetEquipmentFault,
+  } = useGlobalSystem();
   const { data } = useRealtimeData();
 
-  if (!data) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#0a1628]">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-16 w-16 border-b-2 border-cyan-500 mx-auto mb-4"></div>
-          <p className="text-gray-400">Loading auxiliary systems...</p>
-        </div>
-      </div>
-    );
-  }
+  const runningGenerators = data.auxiliary.generators.filter(g => g.running);
+  const totalDemandKW = runningGenerators.reduce((sum, g) => sum + g.power, 0);
+  const availableCapacityKW = runningGenerators.length * 750;
+  const busUtilizationPct =
+    availableCapacityKW > 0 ? Math.min(100, (totalDemandKW / availableCapacityKW) * 100) : 0;
+  const busVoltage = runningGenerators.length > 0 ? runningGenerators[0].voltage : 0;
+  const busFrequency = runningGenerators.length > 0 ? runningGenerators[0].frequency : 0;
 
   return (
-    <div className="min-h-screen bg-[#0a1628] text-gray-100 p-6">
-      {/* Generators */}
-      <section className="mb-8">
-        <div className="flex items-center gap-2 mb-4">
-          <Zap className="w-6 h-6 text-cyan-400" />
-          <h2 className="text-2xl font-bold">Diesel Generators</h2>
+    <div className="min-h-screen bg-[#070d18] text-slate-100">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        <div className="flex items-center justify-between">
+          <h1 className="text-xl font-semibold tracking-tight text-slate-100">
+            Auxiliary &amp; 440V Switchboard
+          </h1>
+          {blackoutActive || runningGenerators.length === 0 ? (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-medium">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>Dead Bus / Blackout</span>
+            </span>
+          ) : (
+            <span className="px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-xs font-medium">
+              Bus Energized ({runningGenerators.length} Gen Online)
+            </span>
+          )}
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {systemState.generators.map((gen) => (
-            <EquipmentControl
-              key={gen.id}
-              equipment={gen}
-              onStart={() => startEquipment(gen.id)}
-              onStop={() => stopEquipment(gen.id)}
-            />
-          ))}
-        </div>
-      </section>
 
-      {/* Pumps */}
-      <section className="mb-8">
-        <div className="flex items-center gap-2 mb-4">
-          <Droplets className="w-6 h-6 text-cyan-400" />
-          <h2 className="text-2xl font-bold">Auxiliary Pumps</h2>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <EquipmentControl
-            equipment={systemState.fuelTransferPump}
-            onStart={() => startEquipment('fuel-transfer-pump')}
-            onStop={() => stopEquipment('fuel-transfer-pump')}
-          />
-          <EquipmentControl
-            equipment={systemState.ballastPump}
-            onStart={() => startEquipment('ballast-pump')}
-            onStop={() => stopEquipment('ballast-pump')}
-          />
-          <EquipmentControl
-            equipment={systemState.firePump}
-            onStart={() => startEquipment('fire-pump')}
-            onStop={() => stopEquipment('fire-pump')}
-          />
-        </div>
-      </section>
+        {/* 440V Main Switchboard Bus */}
+        <section className="bg-[#0d1729] border border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="flex items-center gap-2">
+            <Zap className="w-4 h-4 text-sky-400" />
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Main Switchboard Busbar
+            </h2>
+          </div>
 
-      {/* Generator Performance */}
-      <section>
-        <div className="flex items-center gap-2 mb-4">
-          <Wind className="w-6 h-6 text-cyan-400" />
-          <h2 className="text-2xl font-bold">Generator Performance</h2>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {data.auxiliary.generators.map((gen) => (
-            <div key={gen.id} className="bg-[#0f1f3a] border border-[#1e3a5f] rounded-lg p-6">
-              <h3 className="font-semibold mb-4">Generator {gen.id}</h3>
-              {gen.running ? (
-                <div className="space-y-3">
-                  <div>
-                    <div className="text-xs text-gray-400">Load</div>
-                    <div className="text-3xl font-bold text-cyan-400">{gen.load.toFixed(1)}%</div>
-                    <div className="w-full bg-gray-700 rounded-full h-2 mt-2">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="bg-[#091120] border border-slate-800 rounded-lg p-3.5">
+              <div className="text-xs text-slate-400">Bus Voltage</div>
+              <div className="text-2xl font-semibold font-mono text-slate-50 tabular-nums mt-1">
+                {busVoltage.toFixed(1)}{' '}
+                <span className="text-xs font-normal text-slate-400">V</span>
+              </div>
+            </div>
+            <div className="bg-[#091120] border border-slate-800 rounded-lg p-3.5">
+              <div className="text-xs text-slate-400">Frequency</div>
+              <div className="text-2xl font-semibold font-mono text-slate-50 tabular-nums mt-1">
+                {busFrequency.toFixed(1)}{' '}
+                <span className="text-xs font-normal text-slate-400">Hz</span>
+              </div>
+            </div>
+            <div className="bg-[#091120] border border-slate-800 rounded-lg p-3.5">
+              <div className="text-xs text-slate-400">Total Demand</div>
+              <div className="text-2xl font-semibold font-mono text-slate-50 tabular-nums mt-1">
+                {totalDemandKW}{' '}
+                <span className="text-xs font-normal text-slate-400">kW</span>
+              </div>
+            </div>
+            <div className="bg-[#091120] border border-slate-800 rounded-lg p-3.5">
+              <div className="text-xs text-slate-400">Available Capacity</div>
+              <div className="text-2xl font-semibold font-mono text-emerald-400 tabular-nums mt-1">
+                {availableCapacityKW}{' '}
+                <span className="text-xs font-normal text-slate-400">kW</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-[#091120] border border-slate-800 rounded-lg p-3.5 space-y-3">
+            <div className="flex justify-between text-xs text-slate-400">
+              <span>Bus Utilization</span>
+              <span className="font-mono text-slate-200 tabular-nums">
+                {busUtilizationPct.toFixed(1)}% ({totalDemandKW} / {availableCapacityKW} kW)
+              </span>
+            </div>
+            <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  busUtilizationPct > 90
+                    ? 'bg-rose-400'
+                    : busUtilizationPct > 75
+                      ? 'bg-amber-400'
+                      : 'bg-sky-400'
+                }`}
+                style={{ width: `${busUtilizationPct}%` }}
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              {systemState.generators.map(gen => {
+                const breakerClosed = gen.status === 'running';
+                const faulted = gen.status === 'fault';
+                return (
+                  <div
+                    key={gen.id}
+                    className="flex items-center justify-between px-3 py-1.5 rounded-md bg-[#0d1729] border border-slate-800"
+                  >
+                    <span className="text-slate-300">{gen.name} ACB</span>
+                    <span
+                      className={`font-mono font-medium ${
+                        faulted
+                          ? 'text-rose-400'
+                          : breakerClosed
+                            ? 'text-emerald-400'
+                            : 'text-slate-500'
+                      }`}
+                    >
+                      {faulted ? 'TRIPPED' : breakerClosed ? 'CLOSED' : 'OPEN'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* Unified Diesel Generators (Control + Live Telemetry) */}
+        <section className="space-y-3">
+          <div className="flex items-center gap-2">
+            <Zap className="w-4 h-4 text-sky-400" />
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Diesel Generators &amp; Load Sharing
+            </h2>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {systemState.generators.map((gen, idx) => {
+              const genTelemetry = data.auxiliary.generators[idx];
+              return (
+                <div key={gen.id} className="space-y-2 flex flex-col">
+                  <div className="flex-1">
+                    <EquipmentControl
+                      equipment={gen}
+                      onStart={() => startEquipment(gen.id)}
+                      onStop={() => stopEquipment(gen.id)}
+                      onToggleAuto={() => toggleAutoMode(gen.id)}
+                      onToggleLocal={() => toggleLocalControl(gen.id)}
+                      onResetFault={() => resetEquipmentFault(gen.id)}
+                    />
+                  </div>
+                  <div className="bg-[#0d1729] border border-slate-800 rounded-xl px-4 py-3 text-xs space-y-2">
+                    <div className="flex justify-between items-center">
+                      <span className="text-slate-400">Output &amp; Bus Freq</span>
+                      <span className="font-mono text-slate-200 tabular-nums">
+                        {genTelemetry?.running
+                          ? `${genTelemetry.power} kW · ${genTelemetry.frequency.toFixed(1)} Hz`
+                          : 'Offline'}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
                       <div
-                        className="bg-cyan-500 h-2 rounded-full transition-all"
-                        style={{ width: `${gen.load}%` }}
+                        className={`h-full transition-all ${
+                          (genTelemetry?.load || 0) > 90 ? 'bg-rose-400' : 'bg-sky-400'
+                        }`}
+                        style={{
+                          width: `${Math.min(100, genTelemetry?.running ? genTelemetry.load : 0)}%`,
+                        }}
                       />
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <div className="text-xs text-gray-400">Power</div>
-                      <div className="font-semibold">{gen.power} kW</div>
-                    </div>
-                    <div>
-                      <div className="text-xs text-gray-400">Frequency</div>
-                      <div className="font-semibold">{gen.frequency.toFixed(1)} Hz</div>
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-xs text-gray-400">Running Hours</div>
-                    <div className="font-mono">{gen.runningHours.toFixed(1)} hrs</div>
-                  </div>
                 </div>
-              ) : (
-                <div className="text-center py-8 text-gray-500">
-                  <p>Generator Stopped</p>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      </section>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Pumps & Compressed Air */}
+        <section className="space-y-3">
+          <div className="flex items-center gap-2">
+            <Droplets className="w-4 h-4 text-sky-400" />
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Auxiliary Pumps &amp; Compressed Air
+            </h2>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <EquipmentControl
+              equipment={systemState.startingAirCompressor}
+              onStart={() => startEquipment('starting-air-compressor')}
+              onStop={() => stopEquipment('starting-air-compressor')}
+              onToggleAuto={() => toggleAutoMode('starting-air-compressor')}
+              onToggleLocal={() => toggleLocalControl('starting-air-compressor')}
+              onResetFault={() => resetEquipmentFault('starting-air-compressor')}
+            />
+            <EquipmentControl
+              equipment={systemState.fuelTransferPump}
+              onStart={() => startEquipment('fuel-transfer-pump')}
+              onStop={() => stopEquipment('fuel-transfer-pump')}
+              onToggleAuto={() => toggleAutoMode('fuel-transfer-pump')}
+              onToggleLocal={() => toggleLocalControl('fuel-transfer-pump')}
+              onResetFault={() => resetEquipmentFault('fuel-transfer-pump')}
+            />
+            <EquipmentControl
+              equipment={systemState.ballastPump}
+              onStart={() => startEquipment('ballast-pump')}
+              onStop={() => stopEquipment('ballast-pump')}
+              onToggleAuto={() => toggleAutoMode('ballast-pump')}
+              onToggleLocal={() => toggleLocalControl('ballast-pump')}
+              onResetFault={() => resetEquipmentFault('ballast-pump')}
+            />
+            <EquipmentControl
+              equipment={systemState.firePump}
+              onStart={() => startEquipment('fire-pump')}
+              onStop={() => stopEquipment('fire-pump')}
+              onToggleAuto={() => toggleAutoMode('fire-pump')}
+              onToggleLocal={() => toggleLocalControl('fire-pump')}
+              onResetFault={() => resetEquipmentFault('fire-pump')}
+            />
+          </div>
+        </section>
+      </div>
     </div>
   );
 }

@@ -1,490 +1,389 @@
 'use client';
 
+import { useRef, useState } from 'react';
+import Link from 'next/link';
 import { useGlobalSystem } from '@/context/GlobalSystemContext';
 import { useRealtimeData } from '@/hooks/useRealtimeData';
-import { useState, useEffect } from 'react';
-import { SystemState } from '@/types/equipment';
-import { INITIAL_SYSTEM_STATE } from '@/lib/equipmentManager';
 import EquipmentControl from '@/components/controls/EquipmentControl';
 import MainEngineMimic from '@/components/mimic/MainEngineMimic';
 import CircularGauge from '@/components/gauges/CircularGauge';
 import { getSeverityLevel } from '@/lib/thresholds';
-import { Activity, AlertTriangle, Gauge, Wind, X } from 'lucide-react';
+import { Activity, AlertTriangle, CheckCircle2, Gauge, Wind, X } from 'lucide-react';
 import { format } from 'date-fns';
-import Link from 'next/link';
 
-export default function SplitView() {
-  const { systemState, vesselData, startEquipment, stopEquipment } = useGlobalSystem();
-  const { data } = useRealtimeData();
-  const [localSystemState, setLocalSystemState] = useState<SystemState>(INITIAL_SYSTEM_STATE);
+function ControlRoomPanel() {
+  const {
+    systemState,
+    startEquipment,
+    stopEquipment,
+    toggleAutoMode,
+    toggleLocalControl,
+    resetEquipmentFault,
+  } = useGlobalSystem();
 
-  useEffect(() => {
-    setLocalSystemState(systemState);
-  }, [systemState]);
+  const items = [
+    systemState.mainEngine,
+    systemState.lubeOilPump,
+    systemState.htCoolingPump,
+    systemState.ltCoolingPump,
+    systemState.fuelOilPump,
+    systemState.startingAirCompressor,
+  ];
 
-  const displayData = data || vesselData;
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {items.map(eq => (
+        <EquipmentControl
+          key={eq.id}
+          equipment={eq}
+          onStart={() => startEquipment(eq.id)}
+          onStop={() => stopEquipment(eq.id)}
+          onToggleAuto={() => toggleAutoMode(eq.id)}
+          onToggleLocal={() => toggleLocalControl(eq.id)}
+          onResetFault={() => resetEquipmentFault(eq.id)}
+          showDetails={false}
+        />
+      ))}
+    </div>
+  );
+}
 
-  if (!displayData) {
+function AlarmsPanel() {
+  const { data, acknowledgeAlarm, acknowledgeAllAlarms } = useRealtimeData();
+
+  if (data.alarms.length === 0) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#0a1628]">
+      <div className="flex items-center justify-center h-full text-slate-400 py-12">
         <div className="text-center">
-          <div className="animate-spin rounded-full h-16 w-16 border-b-2 border-cyan-500 mx-auto mb-4"></div>
-          <p className="text-gray-400">Loading split view...</p>
+          <CheckCircle2 className="w-8 h-8 mx-auto mb-2 text-emerald-400/50" />
+          <p className="text-xs">No active alarms</p>
         </div>
       </div>
     );
   }
 
-  const criticalAlarms = displayData.alarms.filter(a => a.severity === 'critical' && !a.acknowledged);
-  const warningAlarms = displayData.alarms.filter(a => a.severity === 'warning' && !a.acknowledged);
+  return (
+    <div className="divide-y divide-slate-800">
+      {data.alarms.some(a => !a.acknowledged) && (
+        <div className="px-3 py-2 flex justify-end bg-[#091120]">
+          <button
+            type="button"
+            onClick={acknowledgeAllAlarms}
+            className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium"
+          >
+            Acknowledge All
+          </button>
+        </div>
+      )}
+      {data.alarms.map(alarm => (
+        <div key={alarm.id} className="p-3 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 mb-0.5">
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-medium uppercase border ${
+                  alarm.severity === 'critical'
+                    ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                    : alarm.severity === 'warning'
+                      ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                      : 'bg-yellow-500/15 text-yellow-400 border-yellow-500/30'
+                }`}
+              >
+                {alarm.severity}
+              </span>
+              <span className="text-[11px] text-slate-400">{alarm.system}</span>
+              <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                {format(new Date(alarm.timestamp), 'HH:mm:ss')}
+              </span>
+            </div>
+            <p className="text-xs font-medium text-slate-100">{alarm.message}</p>
+          </div>
+          {alarm.acknowledged ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <button
+              type="button"
+              onClick={() => acknowledgeAlarm(alarm.id)}
+              className="px-2.5 py-1 bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium rounded shrink-0"
+            >
+              Ack
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function MimicPanel() {
+  const { systemState, vesselData } = useGlobalSystem();
+  return (
+    <MainEngineMimic
+      systemState={systemState}
+      lubeOilPressure={vesselData.lubeOil.pressure}
+      coolingWaterTemp={vesselData.cooling.htOutletTemp}
+      fuelPressure={systemState.fuelOilPump.pressure || 0}
+    />
+  );
+}
+
+function OverviewPanel() {
+  const { data } = useRealtimeData();
 
   return (
-    <div className="h-screen bg-[#0a1628] overflow-hidden">
-      {/* Exit Split View Button */}
-      <div className="absolute top-20 right-4 z-50">
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 gap-3">
+        <div className="bg-[#091120] border border-slate-800 rounded-lg p-3 flex justify-center">
+          <CircularGauge
+            value={data.mainEngine.rpm}
+            min={0}
+            max={127}
+            label="RPM"
+            unit="RPM"
+            severity={getSeverityLevel('rpm', data.mainEngine.rpm)}
+            size={116}
+          />
+        </div>
+        <div className="bg-[#091120] border border-slate-800 rounded-lg p-3 flex justify-center">
+          <CircularGauge
+            value={data.mainEngine.power}
+            min={0}
+            max={9480}
+            label="Power"
+            unit="kW"
+            size={116}
+          />
+        </div>
+      </div>
+
+      <div className="bg-[#091120] border border-slate-800 rounded-lg p-3">
+        <h3 className="text-[11px] font-semibold uppercase tracking-wider mb-2 text-slate-400">
+          Cylinder Temperatures
+        </h3>
+        <div className="grid grid-cols-6 gap-2">
+          {data.mainEngine.cylinderTemps.map((temp, index) => {
+            const severity = getSeverityLevel('cylinderTemp', temp);
+            const pct = Math.min(100, Math.max(6, (temp / 600) * 100));
+            const color =
+              severity === 'critical'
+                ? '#fb7185'
+                : severity === 'warning'
+                  ? '#f59e0b'
+                  : severity === 'caution'
+                    ? '#fbbf24'
+                    : '#34d399';
+            return (
+              <div key={index} className="text-center">
+                <div className="text-[10px] font-mono text-slate-400 mb-1">C{index + 1}</div>
+                <div className="h-14 w-full bg-slate-900 border border-slate-800 rounded relative overflow-hidden">
+                  <div
+                    className="absolute bottom-0 left-0 right-0 transition-all duration-300 opacity-85"
+                    style={{ height: `${pct}%`, backgroundColor: color }}
+                  />
+                  <div className="absolute inset-0 flex items-center justify-center">
+                    <span className="font-mono font-semibold text-[11px] text-slate-50 tabular-nums">
+                      {temp}°
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="bg-[#091120] border border-slate-800 rounded-lg p-3">
+        <h3 className="text-[11px] font-semibold uppercase tracking-wider mb-2 text-slate-400">
+          Key Telemetry
+        </h3>
+        <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
+          <div className="flex justify-between">
+            <span className="text-slate-400">Lube Oil</span>
+            <span className="font-mono font-medium text-slate-200 tabular-nums">
+              {data.lubeOil.pressure.toFixed(2)} bar
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-400">HT Water</span>
+            <span className="font-mono font-medium text-slate-200 tabular-nums">
+              {data.cooling.htOutletTemp.toFixed(1)}°C
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-400">Fuel Flow</span>
+            <span className="font-mono font-medium text-slate-200 tabular-nums">
+              {data.mainEngine.fuelConsumption.toFixed(0)} kg/h
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-400">Load</span>
+            <span className="font-mono font-medium text-slate-200 tabular-nums">
+              {data.mainEngine.load.toFixed(1)}%
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function SplitView() {
+  const { data } = useRealtimeData();
+  const [activeMobileSlide, setActiveMobileSlide] = useState(0);
+  const carouselRef = useRef<HTMLDivElement | null>(null);
+
+  const criticalAlarms = data.alarms.filter(a => a.severity === 'critical' && !a.acknowledged);
+  const warningAlarms = data.alarms.filter(a => a.severity === 'warning' && !a.acknowledged);
+
+  const panels = [
+    {
+      id: 'control',
+      title: 'Control Room',
+      dot: 'bg-sky-400',
+      icon: Gauge,
+      content: <ControlRoomPanel />,
+      padBody: true,
+    },
+    {
+      id: 'alarms',
+      title: 'Alarms & Warnings',
+      dot: criticalAlarms.length > 0 ? 'bg-rose-400' : 'bg-emerald-400',
+      icon: AlertTriangle,
+      content: <AlarmsPanel />,
+      padBody: false,
+    },
+    {
+      id: 'mimic',
+      title: 'Main Engine Mimic',
+      dot: 'bg-emerald-400',
+      icon: Activity,
+      content: <MimicPanel />,
+      padBody: true,
+    },
+    {
+      id: 'overview',
+      title: 'Telemetry Overview',
+      dot: 'bg-sky-400',
+      icon: Wind,
+      content: <OverviewPanel />,
+      padBody: true,
+    },
+  ];
+
+  const handleScroll = () => {
+    const el = carouselRef.current;
+    if (!el || el.clientWidth === 0) return;
+    const idx = Math.round(el.scrollLeft / el.clientWidth);
+    if (idx !== activeMobileSlide) {
+      setActiveMobileSlide(idx);
+    }
+  };
+
+  const scrollToSlide = (idx: number) => {
+    const el = carouselRef.current;
+    if (!el) return;
+    el.scrollTo({ left: idx * el.clientWidth, behavior: 'smooth' });
+    setActiveMobileSlide(idx);
+  };
+
+  return (
+    <div className="h-[calc(100vh-3.5rem)] bg-[#070d18] overflow-hidden flex flex-col">
+      {/* Sub-bar */}
+      <div className="px-4 py-2 bg-[#0a1220] border-b border-slate-800 flex items-center justify-between">
+        <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+          4-Quadrant ECR Split View
+        </span>
         <Link
           href="/dashboard"
-          className="flex items-center gap-2 px-3 md:px-4 py-2 bg-red-500/20 hover:bg-red-500/30 border border-red-500 rounded-lg transition-colors text-sm md:text-base"
+          className="flex items-center gap-1.5 px-2.5 py-1 bg-[#0d1729] hover:bg-slate-800 border border-slate-700 rounded-md text-xs text-slate-300 font-medium transition-colors"
         >
-          <X className="w-4 h-4 text-red-500" />
-          <span className="text-red-500 font-semibold hidden sm:inline">Exit Split View</span>
+          <X className="w-3.5 h-3.5" />
+          <span>Exit Split View</span>
         </Link>
       </div>
 
-      {/* Mobile: Horizontal Scroll Carousel | Desktop: 2x2 Grid */}
-      <div className="h-full pt-20 pb-4">
-        {/* Mobile View - Horizontal Scroll */}
-        <div className="lg:hidden h-full px-2">
-          <div className="flex gap-4 h-full overflow-x-auto snap-x snap-mandatory scrollbar-hide">
-            {/* Panel 1: Control Room */}
-            <div className="min-w-full snap-center bg-[#0f1f3a] border-2 border-cyan-500/30 rounded-lg overflow-hidden flex flex-col">
-              <div className="bg-cyan-500/10 border-b border-cyan-500/30 px-4 py-3 flex items-center gap-2">
-                <Gauge className="w-5 h-5 text-cyan-400" />
-                <h2 className="font-bold text-cyan-400">CONTROL ROOM</h2>
-                <span className="ml-auto text-xs text-gray-400">1/4</span>
-              </div>
-              <div className="flex-1 overflow-y-auto p-4">
-                <div className="grid grid-cols-2 gap-3">
-                  <EquipmentControl
-                    equipment={localSystemState.mainEngine}
-                    onStart={() => startEquipment('main-engine')}
-                    onStop={() => stopEquipment('main-engine')}
-                    showDetails={false}
-                  />
-                  <EquipmentControl
-                    equipment={localSystemState.lubeOilPump}
-                    onStart={() => startEquipment('lube-oil-pump')}
-                    onStop={() => stopEquipment('lube-oil-pump')}
-                    showDetails={false}
-                  />
-                  <EquipmentControl
-                    equipment={localSystemState.htCoolingPump}
-                    onStart={() => startEquipment('ht-cooling-pump')}
-                    onStop={() => stopEquipment('ht-cooling-pump')}
-                    showDetails={false}
-                  />
-                  <EquipmentControl
-                    equipment={localSystemState.ltCoolingPump}
-                    onStart={() => startEquipment('lt-cooling-pump')}
-                    onStop={() => stopEquipment('lt-cooling-pump')}
-                    showDetails={false}
-                  />
-                  <EquipmentControl
-                    equipment={localSystemState.fuelOilPump}
-                    onStart={() => startEquipment('fuel-oil-pump')}
-                    onStop={() => stopEquipment('fuel-oil-pump')}
-                    showDetails={false}
-                  />
-                  <EquipmentControl
-                    equipment={localSystemState.startingAirCompressor}
-                    onStart={() => startEquipment('starting-air-compressor')}
-                    onStop={() => stopEquipment('starting-air-compressor')}
-                    showDetails={false}
-                  />
+      {/* Mobile View */}
+      <div className="lg:hidden flex-1 relative overflow-hidden p-3 pb-9">
+        <div
+          ref={carouselRef}
+          onScroll={handleScroll}
+          className="flex gap-3 h-full overflow-x-auto snap-x snap-mandatory scrollbar-hide"
+        >
+          {panels.map((panel, idx) => {
+            const Icon = panel.icon;
+            return (
+              <div
+                key={panel.id}
+                className="min-w-full snap-center bg-[#0d1729] border border-slate-800 rounded-xl overflow-hidden flex flex-col"
+              >
+                <div className="bg-[#0a1322] border-b border-slate-800 px-4 py-2.5 flex items-center gap-2">
+                  <span className={`w-1.5 h-1.5 rounded-full ${panel.dot}`} />
+                  <Icon className="w-3.5 h-3.5 text-slate-400" />
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+                    {panel.title}
+                  </h2>
+                  <span className="ml-auto font-mono text-xs text-slate-500">
+                    {idx + 1}/{panels.length}
+                  </span>
+                </div>
+                <div className={`flex-1 overflow-y-auto ${panel.padBody ? 'p-3' : ''}`}>
+                  {panel.content}
                 </div>
               </div>
-            </div>
+            );
+          })}
+        </div>
 
-            {/* Panel 2: Alarms & Warnings */}
-            <div className="min-w-full snap-center bg-[#0f1f3a] border-2 border-red-500/30 rounded-lg overflow-hidden flex flex-col">
-              <div className="bg-red-500/10 border-b border-red-500/30 px-4 py-3 flex items-center gap-2">
-                <AlertTriangle className="w-5 h-5 text-red-500" />
-                <h2 className="font-bold text-red-500">ALARMS</h2>
-                <div className="ml-auto flex gap-2 items-center">
-                  {criticalAlarms.length > 0 && (
-                    <span className="px-2 py-1 bg-red-500 text-white text-xs font-bold rounded">
-                      {criticalAlarms.length}
-                    </span>
-                  )}
-                  <span className="text-xs text-gray-400">2/4</span>
-                </div>
-              </div>
-              <div className="flex-1 overflow-y-auto">
-                {displayData.alarms.length === 0 ? (
-                  <div className="flex items-center justify-center h-full text-gray-400">
-                    <div className="text-center">
-                      <AlertTriangle className="w-12 h-12 mx-auto mb-2 opacity-30" />
-                      <p>No active alarms</p>
-                    </div>
+        <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 flex gap-2">
+          {panels.map((panel, idx) => (
+            <button
+              key={panel.id}
+              type="button"
+              aria-label={`Show ${panel.title}`}
+              onClick={() => scrollToSlide(idx)}
+              className={`h-1.5 rounded-full transition-all ${
+                activeMobileSlide === idx ? 'w-6 bg-sky-400' : 'w-2 bg-slate-700'
+              }`}
+            />
+          ))}
+        </div>
+      </div>
+
+      {/* Desktop 2x2 Grid */}
+      <div className="hidden lg:grid grid-cols-2 grid-rows-2 flex-1 gap-3 p-3 overflow-hidden">
+        {panels.map(panel => {
+          const Icon = panel.icon;
+          return (
+            <div
+              key={panel.id}
+              className="bg-[#0d1729] border border-slate-800 rounded-xl overflow-hidden flex flex-col"
+            >
+              <div className="bg-[#0a1322] border-b border-slate-800 px-4 py-2.5 flex items-center gap-2">
+                <span className={`w-1.5 h-1.5 rounded-full ${panel.dot}`} />
+                <Icon className="w-3.5 h-3.5 text-slate-400" />
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+                  {panel.title}
+                </h2>
+                {panel.id === 'alarms' && (
+                  <div className="ml-auto flex gap-2">
+                    {criticalAlarms.length > 0 && (
+                      <span className="px-2 py-0.5 bg-rose-500/15 text-rose-400 border border-rose-500/25 text-[11px] font-mono rounded">
+                        {criticalAlarms.length} Crit
+                      </span>
+                    )}
+                    {warningAlarms.length > 0 && (
+                      <span className="px-2 py-0.5 bg-amber-500/15 text-amber-400 border border-amber-500/25 text-[11px] font-mono rounded">
+                        {warningAlarms.length} Warn
+                      </span>
+                    )}
                   </div>
-                ) : (
-                  displayData.alarms.map((alarm) => (
-                    <div
-                      key={alarm.id}
-                      className={`p-3 border-b border-[#1e3a5f] ${
-                        alarm.severity === 'critical' ? 'bg-red-500/10 border-l-4 border-l-red-500' :
-                        alarm.severity === 'warning' ? 'bg-amber-500/10 border-l-4 border-l-amber-500' :
-                        'bg-yellow-500/10 border-l-4 border-l-yellow-500'
-                      } ${alarm.severity === 'critical' && !alarm.acknowledged ? 'pulse-glow' : ''}`}
-                    >
-                      <div className="flex items-center gap-2 mb-1">
-                        <span className={`px-2 py-0.5 rounded text-xs font-bold ${
-                          alarm.severity === 'critical' ? 'bg-red-500 text-white' :
-                          alarm.severity === 'warning' ? 'bg-amber-500 text-white' :
-                          'bg-yellow-500 text-black'
-                        }`}>
-                          {alarm.severity.toUpperCase()}
-                        </span>
-                        <span className="text-xs text-gray-400">{alarm.system}</span>
-                      </div>
-                      <p className="text-sm font-semibold">{alarm.message}</p>
-                      <p className="text-xs text-gray-400 mt-1">
-                        {format(new Date(alarm.timestamp), 'HH:mm:ss')}
-                      </p>
-                    </div>
-                  ))
                 )}
               </div>
-            </div>
-
-            {/* Panel 3: Main Engine */}
-            <div className="min-w-full snap-center bg-[#0f1f3a] border-2 border-green-500/30 rounded-lg overflow-hidden flex flex-col">
-              <div className="bg-green-500/10 border-b border-green-500/30 px-4 py-3 flex items-center gap-2">
-                <Activity className="w-5 h-5 text-green-400" />
-                <h2 className="font-bold text-green-400">MAIN ENGINE</h2>
-                <span className="ml-auto text-xs text-gray-400">3/4</span>
-              </div>
-              <div className="flex-1 overflow-y-auto p-4">
-                <MainEngineMimic
-                  systemState={localSystemState}
-                  lubeOilPressure={displayData.lubeOil.pressure}
-                  coolingWaterTemp={displayData.cooling.htOutletTemp}
-                  fuelPressure={6.5}
-                />
+              <div className={`flex-1 overflow-y-auto ${panel.padBody ? 'p-3' : ''}`}>
+                {panel.content}
               </div>
             </div>
-
-            {/* Panel 4: Dashboard Overview */}
-            <div className="min-w-full snap-center bg-[#0f1f3a] border-2 border-blue-500/30 rounded-lg overflow-hidden flex flex-col">
-              <div className="bg-blue-500/10 border-b border-blue-500/30 px-4 py-3 flex items-center gap-2">
-                <Wind className="w-5 h-5 text-blue-400" />
-                <h2 className="font-bold text-blue-400">DASHBOARD</h2>
-                <span className="ml-auto text-xs text-gray-400">4/4</span>
-              </div>
-              <div className="flex-1 overflow-y-auto p-4">
-                <div className="grid grid-cols-2 gap-4 mb-4">
-                  <div className="bg-[#0a1628] rounded-lg p-3">
-                    <CircularGauge
-                      value={displayData.mainEngine.rpm}
-                      min={0}
-                      max={127}
-                      label="RPM"
-                      unit="RPM"
-                      severity={getSeverityLevel('rpm', displayData.mainEngine.rpm)}
-                      size={120}
-                    />
-                  </div>
-                  <div className="bg-[#0a1628] rounded-lg p-3">
-                    <CircularGauge
-                      value={displayData.mainEngine.power}
-                      min={0}
-                      max={9480}
-                      label="Power"
-                      unit="kW"
-                      size={120}
-                    />
-                  </div>
-                </div>
-
-                {/* Cylinder Temps */}
-                <div className="bg-[#0a1628] rounded-lg p-3 mb-4">
-                  <h3 className="text-sm font-semibold mb-2 text-gray-400">Cylinder Temperatures</h3>
-                  <div className="grid grid-cols-6 gap-2">
-                    {displayData.mainEngine.cylinderTemps.map((temp, index) => {
-                      const severity = getSeverityLevel('cylinderTemp', temp);
-                      return (
-                        <div key={index} className="text-center">
-                          <div className="text-xs text-gray-400 mb-1">C{index + 1}</div>
-                          <div 
-                            className="h-16 w-full bg-gray-800 rounded relative overflow-hidden"
-                            style={{
-                              background: `linear-gradient(to top, ${
-                                severity === 'critical' ? '#ef4444' : 
-                                severity === 'warning' ? '#f97316' : 
-                                severity === 'caution' ? '#fbbf24' : '#22c55e'
-                              } ${((temp - 300) / 300) * 100}%, #1e293b 0%)`,
-                            }}
-                          >
-                            <div className="absolute inset-0 flex items-center justify-center">
-                              <span className="font-bold text-xs text-white">{temp}°C</span>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Key Parameters */}
-                <div className="bg-[#0a1628] rounded-lg p-3">
-                  <h3 className="text-sm font-semibold mb-2 text-gray-400">Key Parameters</h3>
-                  <div className="space-y-2 text-sm">
-                    <div className="flex justify-between">
-                      <span className="text-gray-400">Lube Oil Pressure</span>
-                      <span className={`font-bold ${getSeverityLevel('lubeOilPressure', displayData.lubeOil.pressure) !== 'normal' ? 'text-red-500' : 'text-green-500'}`}>
-                        {displayData.lubeOil.pressure.toFixed(2)} bar
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-400">Cooling Water</span>
-                      <span className={`font-bold ${getSeverityLevel('coolingWaterTemp', displayData.cooling.htOutletTemp) !== 'normal' ? 'text-amber-500' : 'text-green-500'}`}>
-                        {displayData.cooling.htOutletTemp.toFixed(1)}°C
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-400">Fuel Consumption</span>
-                      <span className="font-semibold text-cyan-400">{displayData.mainEngine.fuelConsumption.toFixed(0)} kg/h</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-400">Engine Load</span>
-                      <span className="font-semibold text-cyan-400">{displayData.mainEngine.load.toFixed(0)}%</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Scroll Indicator */}
-          <div className="absolute bottom-8 left-1/2 transform -translate-x-1/2 flex gap-2">
-            <div className="w-2 h-2 bg-cyan-500 rounded-full"></div>
-            <div className="w-2 h-2 bg-gray-600 rounded-full"></div>
-            <div className="w-2 h-2 bg-gray-600 rounded-full"></div>
-            <div className="w-2 h-2 bg-gray-600 rounded-full"></div>
-          </div>
-        </div>
-
-        {/* Desktop View - 2x2 Grid */}
-        <div className="hidden lg:grid grid-cols-2 grid-rows-2 h-full gap-2 px-2">
-        {/* Panel 1: Control Room */}
-        <div className="bg-[#0f1f3a] border-2 border-cyan-500/30 rounded-lg overflow-hidden flex flex-col">
-          <div className="bg-cyan-500/10 border-b border-cyan-500/30 px-4 py-2 flex items-center gap-2">
-            <Gauge className="w-5 h-5 text-cyan-400" />
-            <h2 className="font-bold text-cyan-400">CONTROL ROOM</h2>
-          </div>
-          <div className="flex-1 overflow-y-auto p-4">
-            <div className="grid grid-cols-2 gap-3">
-              <EquipmentControl
-                equipment={localSystemState.mainEngine}
-                onStart={() => startEquipment('main-engine')}
-                onStop={() => stopEquipment('main-engine')}
-                showDetails={false}
-              />
-              <EquipmentControl
-                equipment={localSystemState.lubeOilPump}
-                onStart={() => startEquipment('lube-oil-pump')}
-                onStop={() => stopEquipment('lube-oil-pump')}
-                showDetails={false}
-              />
-              <EquipmentControl
-                equipment={localSystemState.htCoolingPump}
-                onStart={() => startEquipment('ht-cooling-pump')}
-                onStop={() => stopEquipment('ht-cooling-pump')}
-                showDetails={false}
-              />
-              <EquipmentControl
-                equipment={localSystemState.ltCoolingPump}
-                onStart={() => startEquipment('lt-cooling-pump')}
-                onStop={() => stopEquipment('lt-cooling-pump')}
-                showDetails={false}
-              />
-              <EquipmentControl
-                equipment={localSystemState.fuelOilPump}
-                onStart={() => startEquipment('fuel-oil-pump')}
-                onStop={() => stopEquipment('fuel-oil-pump')}
-                showDetails={false}
-              />
-              <EquipmentControl
-                equipment={localSystemState.startingAirCompressor}
-                onStart={() => startEquipment('starting-air-compressor')}
-                onStop={() => stopEquipment('starting-air-compressor')}
-                showDetails={false}
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Panel 2: Alarms & Warnings */}
-        <div className="bg-[#0f1f3a] border-2 border-red-500/30 rounded-lg overflow-hidden flex flex-col">
-          <div className="bg-red-500/10 border-b border-red-500/30 px-4 py-2 flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-red-500" />
-            <h2 className="font-bold text-red-500">ALARMS & WARNINGS</h2>
-            <div className="ml-auto flex gap-2">
-              {criticalAlarms.length > 0 && (
-                <span className="px-2 py-1 bg-red-500 text-white text-xs font-bold rounded">
-                  {criticalAlarms.length} CRITICAL
-                </span>
-              )}
-              {warningAlarms.length > 0 && (
-                <span className="px-2 py-1 bg-amber-500 text-white text-xs font-bold rounded">
-                  {warningAlarms.length} WARNING
-                </span>
-              )}
-            </div>
-          </div>
-          <div className="flex-1 overflow-y-auto">
-            {displayData.alarms.length === 0 ? (
-              <div className="flex items-center justify-center h-full text-gray-400">
-                <div className="text-center">
-                  <AlertTriangle className="w-12 h-12 mx-auto mb-2 opacity-30" />
-                  <p>No active alarms</p>
-                </div>
-              </div>
-            ) : (
-              displayData.alarms.map((alarm) => (
-                <div
-                  key={alarm.id}
-                  className={`p-3 border-b border-[#1e3a5f] ${
-                    alarm.severity === 'critical' ? 'bg-red-500/10 border-l-4 border-l-red-500' :
-                    alarm.severity === 'warning' ? 'bg-amber-500/10 border-l-4 border-l-amber-500' :
-                    'bg-yellow-500/10 border-l-4 border-l-yellow-500'
-                  } ${alarm.severity === 'critical' && !alarm.acknowledged ? 'pulse-glow' : ''}`}
-                >
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className={`px-2 py-0.5 rounded text-xs font-bold ${
-                      alarm.severity === 'critical' ? 'bg-red-500 text-white' :
-                      alarm.severity === 'warning' ? 'bg-amber-500 text-white' :
-                      'bg-yellow-500 text-black'
-                    }`}>
-                      {alarm.severity.toUpperCase()}
-                    </span>
-                    <span className="text-xs text-gray-400">{alarm.system}</span>
-                  </div>
-                  <p className="text-sm font-semibold">{alarm.message}</p>
-                  <p className="text-xs text-gray-400 mt-1">
-                    {format(new Date(alarm.timestamp), 'HH:mm:ss')}
-                  </p>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-
-        {/* Panel 3: Main Engine */}
-        <div className="bg-[#0f1f3a] border-2 border-green-500/30 rounded-lg overflow-hidden flex flex-col">
-          <div className="bg-green-500/10 border-b border-green-500/30 px-4 py-2 flex items-center gap-2">
-            <Activity className="w-5 h-5 text-green-400" />
-            <h2 className="font-bold text-green-400">MAIN ENGINE</h2>
-          </div>
-          <div className="flex-1 overflow-y-auto p-4">
-            <MainEngineMimic
-              systemState={localSystemState}
-              lubeOilPressure={displayData.lubeOil.pressure}
-              coolingWaterTemp={displayData.cooling.htOutletTemp}
-              fuelPressure={6.5}
-            />
-          </div>
-        </div>
-
-        {/* Panel 4: Dashboard Overview */}
-        <div className="bg-[#0f1f3a] border-2 border-blue-500/30 rounded-lg overflow-hidden flex flex-col">
-          <div className="bg-blue-500/10 border-b border-blue-500/30 px-4 py-2 flex items-center gap-2">
-            <Wind className="w-5 h-5 text-blue-400" />
-            <h2 className="font-bold text-blue-400">DASHBOARD OVERVIEW</h2>
-          </div>
-          <div className="flex-1 overflow-y-auto p-4">
-            <div className="grid grid-cols-2 gap-4 mb-4">
-              <div className="bg-[#0a1628] rounded-lg p-3">
-                <CircularGauge
-                  value={displayData.mainEngine.rpm}
-                  min={0}
-                  max={127}
-                  label="RPM"
-                  unit="RPM"
-                  severity={getSeverityLevel('rpm', displayData.mainEngine.rpm)}
-                  size={120}
-                />
-              </div>
-              <div className="bg-[#0a1628] rounded-lg p-3">
-                <CircularGauge
-                  value={displayData.mainEngine.power}
-                  min={0}
-                  max={9480}
-                  label="Power"
-                  unit="kW"
-                  size={120}
-                />
-              </div>
-            </div>
-
-            {/* Cylinder Temps */}
-            <div className="bg-[#0a1628] rounded-lg p-3 mb-4">
-              <h3 className="text-sm font-semibold mb-2 text-gray-400">Cylinder Temperatures</h3>
-              <div className="grid grid-cols-6 gap-2">
-                {displayData.mainEngine.cylinderTemps.map((temp, index) => {
-                  const severity = getSeverityLevel('cylinderTemp', temp);
-                  return (
-                    <div key={index} className="text-center">
-                      <div className="text-xs text-gray-400 mb-1">C{index + 1}</div>
-                      <div 
-                        className="h-16 w-full bg-gray-800 rounded relative overflow-hidden"
-                        style={{
-                          background: `linear-gradient(to top, ${
-                            severity === 'critical' ? '#ef4444' : 
-                            severity === 'warning' ? '#f97316' : 
-                            severity === 'caution' ? '#fbbf24' : '#22c55e'
-                          } ${((temp - 300) / 300) * 100}%, #1e293b 0%)`,
-                        }}
-                      >
-                        <div className="absolute inset-0 flex items-center justify-center">
-                          <span className="font-bold text-xs text-white">{temp}°C</span>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Key Parameters */}
-            <div className="bg-[#0a1628] rounded-lg p-3">
-              <h3 className="text-sm font-semibold mb-2 text-gray-400">Key Parameters</h3>
-              <div className="space-y-2 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-gray-400">Lube Oil Pressure</span>
-                  <span className={`font-bold ${getSeverityLevel('lubeOilPressure', displayData.lubeOil.pressure) !== 'normal' ? 'text-red-500' : 'text-green-500'}`}>
-                    {displayData.lubeOil.pressure.toFixed(2)} bar
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-400">Cooling Water</span>
-                  <span className={`font-bold ${getSeverityLevel('coolingWaterTemp', displayData.cooling.htOutletTemp) !== 'normal' ? 'text-amber-500' : 'text-green-500'}`}>
-                    {displayData.cooling.htOutletTemp.toFixed(1)}°C
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-400">Fuel Consumption</span>
-                  <span className="font-semibold text-cyan-400">{displayData.mainEngine.fuelConsumption.toFixed(0)} kg/h</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-400">Engine Load</span>
-                  <span className="font-semibold text-cyan-400">{displayData.mainEngine.load.toFixed(0)}%</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-        </div>
+          );
+        })}
       </div>
     </div>
   );
